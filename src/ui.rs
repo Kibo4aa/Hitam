@@ -1,89 +1,151 @@
-use crate::player::MpvPlayer;
+use crate::gdi::*;
+use crate::player::{MpvPlayer, PlayerState, WakeupSignal};
 use crate::trimmer::{
     TrimController, TrimMode, TrimRequest, TrimStatus, reveal_in_explorer,
     suggested_trim_output_path,
 };
 use crate::updater::{
-    CURRENT_VERSION, UpdateController, UpdateState, effective_current_version,
+    CURRENT_VERSION, ReleaseInfo, UpdateController, UpdateState, effective_current_version,
     launch_msi_installer, open_url_in_browser, releases_page_url,
 };
-use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout,
-    Margin, Order, PaintCallback, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2,
-    ViewportCommand, WindowLevel,
-};
-use eframe::egui_glow;
-use eframe::glow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-// ============================================================================
-// Minimalist Adobe After Effects CS6 Dark Graphite Palette
-// ============================================================================
-const CS6_GUTTER: Color32 = Color32::from_rgb(20, 20, 20);
-const CS6_COMP_BG: Color32 = Color32::from_rgb(12, 12, 12);
-const CS6_WELL: Color32 = Color32::from_rgb(26, 26, 26);
-const CS6_BAR: Color32 = Color32::from_rgb(38, 38, 38);
-const CS6_PANEL: Color32 = Color32::from_rgb(45, 45, 45);
-const CS6_PANEL_ALT: Color32 = Color32::from_rgb(39, 39, 39);
-const CS6_RAISED: Color32 = Color32::from_rgb(62, 62, 62);
-const CS6_RAISED_HOVER: Color32 = Color32::from_rgb(76, 76, 76);
-const CS6_PRESSED: Color32 = Color32::from_rgb(30, 30, 30);
-const CS6_BEVEL_HI: Color32 = Color32::from_rgb(88, 88, 88);
-const CS6_BEVEL_LO: Color32 = Color32::from_rgb(22, 22, 22);
-const CS6_LINE_SUBTLE: Color32 = Color32::from_rgb(58, 58, 58);
+const WM_APP_MPV_WAKEUP: u32 = WM_APP + 1;
+const WM_APP_TRIM_WAKEUP: u32 = WM_APP + 2;
+const WM_APP_UPDATE_WAKEUP: u32 = WM_APP + 3;
+const WM_APP_OPEN_INITIAL: u32 = WM_APP + 4;
 
-const CS6_TEXT: Color32 = Color32::from_rgb(212, 212, 212);
-const CS6_TEXT_BRIGHT: Color32 = Color32::from_rgb(240, 240, 240);
-const CS6_TEXT_DIM: Color32 = Color32::from_rgb(138, 138, 138);
+const TIMER_HUD: usize = 1;
 
-const AE_BLUE: Color32 = Color32::from_rgb(82, 173, 255);
-const AE_GOLD: Color32 = Color32::from_rgb(232, 158, 46);
-const AE_CTI_RED: Color32 = Color32::from_rgb(222, 68, 56);
-const AE_FOOTAGE_BAR: Color32 = Color32::from_rgb(70, 102, 132);
-const AE_FOOTAGE_HI: Color32 = Color32::from_rgb(104, 140, 172);
-const AE_FOOTAGE_DIM: Color32 = Color32::from_rgb(42, 50, 58);
-const AE_WORKAREA_BAR: Color32 = Color32::from_rgb(88, 96, 106);
-const AE_GREEN: Color32 = Color32::from_rgb(86, 198, 114);
-const AE_RED: Color32 = Color32::from_rgb(232, 86, 82);
-const AE_PURPLE: Color32 = Color32::from_rgb(154, 144, 238);
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "m4v", "ts", "m2ts", "mts", "mpg", "mpeg",
     "3gp", "ogv", "vob", "asf", "rmvb", "divx", "f4v", "mp3", "flac", "wav", "ogg", "opus", "aac",
     "m4a", "wma", "alac", "aiff",
 ];
-
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx", "sup", "lrc"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TimelineDrag {
+enum DragMode {
     None,
     Playhead,
     WorkAreaStart,
     WorkAreaEnd,
     WorkAreaSlide { grab_offset_ms: i64, span_ms: i64 },
+    Volume,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RightDockTab {
-    Project,
+enum RightTab {
+    List,
     Info,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum VecIcon {
-    Play,
-    Pause,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HitId {
+    None,
+    MenuFile,
+    MenuVideo,
+    MenuHelp,
+    UpdateBtn,
+    ListBtn,
+    InfoBtn,
+    FsBtn,
+    // Right dock
+    TabList,
+    TabInfo,
+    CloseDock,
+    ListAdd,
+    ListClear,
+    ListAutoNext,
+    ListRow(usize),
+    ListDel(usize),
+    // Bottom timeline & transport
+    Timeline,
     Prev,
-    Next,
     FrameBack,
+    PlayPause,
     FrameFwd,
-    Speaker,
-    Muted,
-    Trim,
-    Fullscreen,
+    Next,
+    Mute,
+    VolumeTrack,
+    SpeedMenu,
+    AudioMenu,
+    SubMenu,
+    TrimToggle,
+    // Trim bar
+    TrimIn,
+    TrimInJump,
+    TrimOut,
+    TrimOutJump,
+    TrimLoop,
+    TrimReset,
+    TrimModeMenu,
+    TrimSubCheck,
+    TrimExport,
+    TrimStop,
+    TrimPlayOut,
+    TrimOpenFolder,
+    TrimDismiss,
+    // Welcome screen
+    WelcomeOpen,
+    WelcomeUrl,
+    // Video surface
+    VideoArea,
+}
+
+#[derive(Default)]
+struct LayoutCache {
+    win_w: i32,
+    win_h: i32,
+    top_bar: IRect,
+    bottom_dock: IRect,
+    right_dock: IRect,
+    video_rect: IRect,
+    timeline: IRect,
+    ruler: IRect,
+    workarea: Option<IRect>,
+    track: IRect,
+    tl_inner_left: i32,
+    tl_inner_right: i32,
+    vol_track: IRect,
+    list_area: IRect,
+    hits: Vec<(IRect, HitId)>,
+}
+
+impl LayoutCache {
+    fn hit_test(&self, x: i32, y: i32) -> HitId {
+        for &(r, id) in self.hits.iter().rev() {
+            if r.contains(x, y) {
+                return id;
+            }
+        }
+        if self.video_rect.contains(x, y) {
+            return HitId::VideoArea;
+        }
+        HitId::None
+    }
+
+    fn rect_of(&self, target: HitId) -> Option<IRect> {
+        self.hits
+            .iter()
+            .find(|(_, id)| *id == target)
+            .map(|(r, _)| *r)
+    }
 }
 
 struct Toast {
@@ -91,113 +153,110 @@ struct Toast {
     until: Instant,
 }
 
-pub struct HitamApp {
+pub struct App {
+    hwnd: HWND,
+    video_hwnd: HWND,
+    hinstance: HINSTANCE,
+    fonts: FontPack,
+    dpi: u32,
+
+    // Lazy-initialized zero-copy Direct3D 11 libmpv player
     player: Option<MpvPlayer>,
     init_error: Option<String>,
+    idle_state: PlayerState,
+
+    // Engines & wakeups
     trimmer: TrimController,
+    trim_wakeup: Arc<WakeupSignal>,
     updater: UpdateController,
-    show_update_dialog: bool,
+    update_wakeup: Arc<WakeupSignal>,
     update_prompted_tag: Option<String>,
     update_feedback_handled: bool,
     update_install_launched: bool,
 
-    // Project / Playlist
+    // Playlist
     playlist: Vec<PathBuf>,
     playlist_index: Option<usize>,
     auto_advance: bool,
-    eof_handled_for_current: bool,
+    eof_handled: bool,
+    list_scroll: i32,
 
-    // Panels & Toggles
+    // UI state
     show_right_dock: bool,
-    right_dock_tab: RightDockTab,
+    right_tab: RightTab,
     show_trim: bool,
-    show_url_dialog: bool,
-    show_shortcuts_dialog: bool,
-    url_input: String,
     fullscreen: bool,
+    saved_placement: WINDOWPLACEMENT,
+    saved_style: i32,
     always_on_top: bool,
-    cinema_autohide_in_window: bool,
+    autohide_in_window: bool,
+    chrome_visible: bool,
 
-    // Auto-hide tracking
-    last_interaction: Instant,
-    last_pointer_pos: Option<Pos2>,
-    controls_hovered: bool,
-    was_single_click_paused: bool,
-
-    // Work Area / Trim state
+    // Work Area / Trim
     trim_start: f64,
     trim_end: f64,
     trim_mode: TrimMode,
     trim_include_subs: bool,
     trim_loop_preview: bool,
-    timeline_drag: TimelineDrag,
+
+    // Input & hover
+    drag_mode: DragMode,
+    hover_id: HitId,
+    mouse_pos: (i32, i32),
+    mouse_in_window: bool,
+    last_interaction: Instant,
+    last_time_paint: Instant,
+    was_single_click_paused: bool,
 
     toast: Option<Toast>,
-    pending_open: Option<PathBuf>,
-    last_window_title: String,
+    pending_initial: Option<PathBuf>,
+    last_title: String,
+    layout: LayoutCache,
 }
 
-impl HitamApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial_file: Option<PathBuf>) -> Self {
-        apply_cs6_theme(&cc.egui_ctx);
+impl App {
+    fn s(&self, px: i32) -> i32 {
+        (px * self.dpi as i32 + 48) / 96
+    }
 
-        let (player, init_error) = match (cc.gl.as_ref(), cc.get_proc_address.as_ref()) {
-            (Some(gl), Some(gpa)) => {
-                match MpvPlayer::new(gl, Arc::clone(gpa), cc.egui_ctx.clone()) {
-                    Ok(p) => (Some(p), None),
-                    Err(e) => (None, Some(e)),
-                }
-            }
-            _ => (
-                None,
-                Some("Backend OpenGL (glow) tidak tersedia pada eframe.".to_string()),
-            ),
-        };
+    fn state(&self) -> &PlayerState {
+        self.player
+            .as_ref()
+            .map(|p| &p.state)
+            .unwrap_or(&self.idle_state)
+    }
 
-        let mut app = Self {
-            player,
-            init_error,
-            trimmer: TrimController::new(),
-            updater: UpdateController::new(),
-            show_update_dialog: false,
-            update_prompted_tag: None,
-            update_feedback_handled: false,
-            update_install_launched: false,
-            playlist: Vec::new(),
-            playlist_index: None,
-            auto_advance: true,
-            eof_handled_for_current: false,
-            show_right_dock: false,
-            right_dock_tab: RightDockTab::Project,
-            show_trim: false, // Clean & spacious by default; press T or B/N or click Trim to open
-            show_url_dialog: false,
-            show_shortcuts_dialog: false,
-            url_input: String::new(),
-            fullscreen: false,
-            always_on_top: false,
-            cinema_autohide_in_window: false,
-            last_interaction: Instant::now(),
-            last_pointer_pos: None,
-            controls_hovered: false,
-            was_single_click_paused: false,
-            trim_start: 0.0,
-            trim_end: 0.0,
-            trim_mode: TrimMode::LosslessCopy,
-            trim_include_subs: true,
-            trim_loop_preview: false,
-            timeline_drag: TimelineDrag::None,
-            toast: None,
-            pending_open: initial_file,
-            last_window_title: "Hitam".to_string(),
-        };
-
-        if let Some(path) = app.pending_open.take() {
-            app.open_media_file(path, true);
+    fn ensure_player(&mut self) -> bool {
+        if self.player.is_some() {
+            return true;
         }
+        match MpvPlayer::new(self.video_hwnd, self.hwnd, WM_APP_MPV_WAKEUP) {
+            Ok(p) => {
+                self.player = Some(p);
+                self.init_error = None;
+                true
+            }
+            Err(e) => {
+                self.init_error = Some(e);
+                self.invalidate_all();
+                false
+            }
+        }
+    }
 
-        app.updater.check_for_updates(false, cc.egui_ctx.clone());
+    fn invalidate_all(&self) {
+        unsafe {
+            InvalidateRect(self.hwnd, std::ptr::null(), 0);
+        }
+    }
 
-        app
+    fn invalidate_rect(&self, r: IRect) {
+        if r.w > 0 && r.h > 0 {
+            let wr = r.to_win();
+            unsafe {
+                InvalidateRect(self.hwnd, &wr, 0);
+            }
+        }
     }
 
     fn show_toast(&mut self, msg: impl Into<String>) {
@@ -205,6 +264,62 @@ impl HitamApp {
             text: msg.into(),
             until: Instant::now() + std::time::Duration::from_millis(1600),
         });
+        self.sync_timer();
+        self.invalidate_all();
+    }
+
+    fn sync_window_title(&mut self) {
+        let title = {
+            let st = self.state();
+            if st.is_loaded && !st.title.is_empty() {
+                format!("{} — Hitam", st.title)
+            } else {
+                "Hitam".to_string()
+            }
+        };
+        if title != self.last_title {
+            self.last_title = title.clone();
+            let wide = to_wide(&title);
+            unsafe {
+                SetWindowTextW(self.hwnd, wide.as_ptr());
+            }
+        }
+    }
+
+    fn sync_timer(&self) {
+        let need_timer = self.toast.is_some()
+            || self.trimmer.is_running()
+            || self.updater.is_busy()
+            || ((self.fullscreen || self.autohide_in_window)
+                && self.state().is_loaded
+                && !self.state().paused);
+        unsafe {
+            if need_timer {
+                SetTimer(self.hwnd, TIMER_HUD, 200, None);
+            } else {
+                KillTimer(self.hwnd, TIMER_HUD);
+            }
+        }
+    }
+
+    fn update_video_hwnd_bounds(&self) {
+        let loaded = self.state().is_loaded;
+        unsafe {
+            if loaded && self.layout.video_rect.w > 0 && self.layout.video_rect.h > 0 {
+                let r = self.layout.video_rect;
+                SetWindowPos(
+                    self.video_hwnd,
+                    std::ptr::null_mut(),
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            } else {
+                ShowWindow(self.video_hwnd, SW_HIDE);
+            }
+        }
     }
 
     fn open_file_dialog(&mut self) {
@@ -213,9 +328,9 @@ impl HitamApp {
             .add_filter("Media", MEDIA_EXTENSIONS)
             .add_filter("Semua File", &["*"]);
         if let Some(cur) = self
-            .player
-            .as_ref()
-            .and_then(|p| p.state.source_path.as_deref())
+            .state()
+            .source_path
+            .as_deref()
             .and_then(|p| p.parent())
         {
             dialog = dialog.set_directory(cur);
@@ -233,7 +348,7 @@ impl HitamApp {
         }
     }
 
-    fn add_files_to_playlist_dialog(&mut self) {
+    fn add_files_dialog(&mut self) {
         let dialog = rfd::FileDialog::new()
             .set_title("Tambah ke Playlist")
             .add_filter("Media", MEDIA_EXTENSIONS)
@@ -251,40 +366,38 @@ impl HitamApp {
                     self.play_path_only(first);
                 }
             }
+            self.invalidate_all();
         }
     }
 
-    fn open_external_subtitle_dialog(&mut self) {
+    fn open_subtitle_dialog(&mut self) {
         let mut dialog = rfd::FileDialog::new()
             .set_title("Muat File Subtitle")
             .add_filter("Subtitle", SUBTITLE_EXTENSIONS)
             .add_filter("Semua File", &["*"]);
         if let Some(cur) = self
-            .player
-            .as_ref()
-            .and_then(|p| p.state.source_path.as_deref())
+            .state()
+            .source_path
+            .as_deref()
             .and_then(|p| p.parent())
         {
             dialog = dialog.set_directory(cur);
         }
         if let Some(sub_path) = dialog.pick_file() {
-            let res = self
-                .player
-                .as_mut()
-                .map(|p| p.add_external_sub(&sub_path));
-            match res {
-                Some(Ok(())) => self.show_toast("Subtitle dimuat"),
-                Some(Err(e)) => self.show_toast(format!("Gagal: {}", e)),
-                None => {}
+            if let Some(p) = self.player.as_mut() {
+                match p.add_external_sub(&sub_path) {
+                    Ok(()) => self.show_toast("Subtitle dimuat"),
+                    Err(e) => self.show_toast(format!("Gagal: {}", e)),
+                }
             }
         }
     }
 
     fn open_media_file(&mut self, path: PathBuf, populate_siblings: bool) {
         if is_subtitle_file(&path) {
-            if let Some(player) = self.player.as_mut() {
-                if player.state.is_loaded {
-                    match player.add_external_sub(&path) {
+            if let Some(p) = self.player.as_mut() {
+                if p.state.is_loaded {
+                    match p.add_external_sub(&path) {
                         Ok(()) => self.show_toast("Subtitle dimuat"),
                         Err(e) => self.show_toast(format!("Gagal: {}", e)),
                     }
@@ -306,14 +419,45 @@ impl HitamApp {
     }
 
     fn play_path_only(&mut self, path: PathBuf) {
-        self.eof_handled_for_current = false;
+        if !self.ensure_player() {
+            return;
+        }
+        self.eof_handled = false;
         self.trim_loop_preview = false;
         self.trim_start = 0.0;
         self.trim_end = 0.0;
-        if let Some(player) = self.player.as_mut() {
-            player.load_file(&path);
+        if let Some(p) = self.player.as_mut() {
+            p.load_file(&path);
         }
         self.last_interaction = Instant::now();
+        self.recompute_layout();
+        self.update_video_hwnd_bounds();
+        self.sync_window_title();
+        self.sync_timer();
+        self.invalidate_all();
+    }
+
+    fn open_url(&mut self, url: &str) {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !self.ensure_player() {
+            return;
+        }
+        self.eof_handled = false;
+        self.trim_loop_preview = false;
+        self.trim_start = 0.0;
+        self.trim_end = 0.0;
+        if let Some(p) = self.player.as_mut() {
+            p.load_url(trimmed);
+        }
+        self.last_interaction = Instant::now();
+        self.recompute_layout();
+        self.update_video_hwnd_bounds();
+        self.sync_window_title();
+        self.sync_timer();
+        self.invalidate_all();
     }
 
     fn populate_playlist_from_folder(&mut self, target: &Path) {
@@ -348,67 +492,59 @@ impl HitamApp {
     }
 
     fn play_next(&mut self) {
-        if self.playlist.is_empty() {
-            return;
-        }
-        let next_idx = match self.playlist_index {
-            Some(i) if i + 1 < self.playlist.len() => i + 1,
-            _ => return,
-        };
-        self.playlist_index = Some(next_idx);
-        if let Some(p) = self.playlist.get(next_idx).cloned() {
-            self.play_path_only(p);
+        if let Some(i) = self.playlist_index {
+            if i + 1 < self.playlist.len() {
+                self.playlist_index = Some(i + 1);
+                let next = self.playlist[i + 1].clone();
+                self.play_path_only(next);
+            }
         }
     }
 
     fn play_prev(&mut self) {
-        if self.playlist.is_empty() {
-            return;
-        }
-        let prev_idx = match self.playlist_index {
-            Some(i) if i > 0 => i - 1,
-            _ => return,
-        };
-        self.playlist_index = Some(prev_idx);
-        if let Some(p) = self.playlist.get(prev_idx).cloned() {
-            self.play_path_only(p);
+        if let Some(i) = self.playlist_index {
+            if i > 0 {
+                self.playlist_index = Some(i - 1);
+                let prev = self.playlist[i - 1].clone();
+                self.play_path_only(prev);
+            }
         }
     }
 
     fn take_screenshot(&mut self) {
-        let Some(player) = self.player.as_ref() else {
+        let Some(p) = self.player.as_ref() else {
             return;
         };
-        if !player.state.is_loaded {
+        if !p.state.is_loaded {
             return;
         }
-        let base_dir = player
+        let base_dir = p
             .state
             .source_path
             .as_deref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
+            .and_then(|d| d.parent())
+            .map(|d| d.to_path_buf())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let stem = player
+        let stem = p
             .state
             .source_path
             .as_deref()
-            .and_then(|p| p.file_stem())
+            .and_then(|d| d.file_stem())
             .and_then(|s| s.to_str())
             .unwrap_or("hitam");
-        let ts = format_time_compact(player.state.time_pos).replace(':', "-");
+        let ts = format_time_compact(p.state.time_pos).replace(':', "-");
         let out_path = base_dir.join(format!("{}_snap_{}.png", stem, ts));
-        match player.take_screenshot(&out_path) {
+        match p.take_screenshot(&out_path) {
             Ok(()) => self.show_toast("Snapshot PNG disimpan"),
             Err(e) => self.show_toast(format!("Snapshot gagal: {}", e)),
         }
     }
 
-    fn trigger_trim_export(&mut self, ctx: &egui::Context) {
-        let Some(player) = self.player.as_ref() else {
+    fn trigger_trim_export(&mut self) {
+        let Some(p) = self.player.as_ref() else {
             return;
         };
-        let Some(input_path) = player.state.source_path.clone() else {
+        let Some(input_path) = p.state.source_path.clone() else {
             self.show_toast("Trim hanya untuk file lokal.");
             return;
         };
@@ -440,19 +576,15 @@ impl HitamApp {
         let Some(output_path) = save_path else {
             return;
         };
-
         if output_path == input_path {
             self.show_toast("Tujuan tidak boleh menimpa file asli.");
             return;
         }
 
-        let fallback_bps = if player.state.media_info.video_bitrate_bps > 100_000.0 {
-            Some(player.state.media_info.video_bitrate_bps as u64)
+        let fallback_bps = if p.state.media_info.video_bitrate_bps > 100_000.0 {
+            Some(p.state.media_info.video_bitrate_bps as u64)
         } else {
-            let overall = player
-                .state
-                .media_info
-                .overall_bitrate_bps(player.state.duration);
+            let overall = p.state.media_info.overall_bitrate_bps(p.state.duration);
             if overall > 200_000.0 {
                 Some((overall as u64).saturating_sub(192_000))
             } else {
@@ -468,25 +600,84 @@ impl HitamApp {
             mode: self.trim_mode,
             include_subtitles: self.trim_include_subs,
             fallback_video_bitrate_bps: fallback_bps,
-            fallback_video_codec: Some(player.state.media_info.video_codec.clone()),
+            fallback_video_codec: Some(p.state.media_info.video_codec.clone()),
         };
 
         self.show_trim = true;
-        self.trimmer.start_trim(req, ctx.clone());
+        self.trimmer.start_trim(req, Arc::clone(&self.trim_wakeup));
+        self.recompute_layout();
+        self.update_video_hwnd_bounds();
+        self.sync_timer();
+        self.invalidate_all();
     }
 
-    fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
-        self.fullscreen = !self.fullscreen;
-        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
+    fn toggle_fullscreen(&mut self) {
+        unsafe {
+            if !self.fullscreen {
+                self.saved_placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+                GetWindowPlacement(self.hwnd, &mut self.saved_placement);
+                self.saved_style = GetWindowLongW(self.hwnd, GWL_STYLE);
+
+                let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                GetMonitorInfoW(mon, &mut mi);
+
+                SetWindowLongW(
+                    self.hwnd,
+                    GWL_STYLE,
+                    self.saved_style & !(WS_OVERLAPPEDWINDOW as i32),
+                );
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOP,
+                    mi.rcMonitor.left,
+                    mi.rcMonitor.top,
+                    mi.rcMonitor.right - mi.rcMonitor.left,
+                    mi.rcMonitor.bottom - mi.rcMonitor.top,
+                    SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                );
+                self.fullscreen = true;
+            } else {
+                SetWindowLongW(self.hwnd, GWL_STYLE, self.saved_style);
+                SetWindowPlacement(self.hwnd, &self.saved_placement);
+                SetWindowPos(
+                    self.hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                );
+                self.fullscreen = false;
+                self.chrome_visible = true;
+            }
+        }
+        self.last_interaction = Instant::now();
+        self.recompute_layout();
+        self.update_video_hwnd_bounds();
+        self.sync_timer();
+        self.invalidate_all();
     }
 
-    fn toggle_always_on_top(&mut self, ctx: &egui::Context) {
+    fn toggle_always_on_top(&mut self) {
         self.always_on_top = !self.always_on_top;
-        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.always_on_top {
-            WindowLevel::AlwaysOnTop
-        } else {
-            WindowLevel::Normal
-        }));
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                if self.always_on_top {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                },
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
         self.show_toast(if self.always_on_top {
             "Always on Top: ON"
         } else {
@@ -494,26 +685,2665 @@ impl HitamApp {
         });
     }
 
-    fn trigger_manual_update_check(&mut self, ctx: &egui::Context) {
+    fn trigger_manual_update_check(&mut self) {
         self.update_feedback_handled = false;
         self.update_prompted_tag = None;
         self.show_toast("Memeriksa update...");
-        self.updater.check_for_updates(true, ctx.clone());
+        self.updater
+            .check_for_updates(true, Arc::clone(&self.update_wakeup));
+        self.sync_timer();
     }
 
-    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if dropped.is_empty() {
+    fn prompt_update_dialog(&mut self, rel: ReleaseInfo) {
+        let cur = effective_current_version();
+        let size_str = if rel.msi_size > 0 {
+            format!(" ({})", format_bytes(rel.msi_size))
+        } else {
+            String::new()
+        };
+        let notes = if rel.body.trim().is_empty() {
+            String::new()
+        } else {
+            let trimmed: String = rel.body.trim().chars().take(600).collect();
+            format!("\n\nCatatan rilis:\n{}", trimmed)
+        };
+        let prompt = format!(
+            "Pembaruan Hitam tersedia: v{} -> v{}{}{}\n\nUnduh dan pasang installer (.msi) sekarang?",
+            cur, rel.version, size_str, notes
+        );
+        let wide_msg = to_wide(&prompt);
+        let wide_cap = to_wide("Pembaruan Hitam");
+        let ans = unsafe {
+            MessageBoxW(
+                self.hwnd,
+                wide_msg.as_ptr(),
+                wide_cap.as_ptr(),
+                MB_YESNO | MB_ICONINFORMATION,
+            )
+        };
+        if ans == IDYES {
+            self.update_install_launched = false;
+            self.updater
+                .download_msi(rel, Arc::clone(&self.update_wakeup));
+            self.sync_timer();
+            self.invalidate_rect(self.layout.top_bar);
+        }
+    }
+
+    fn handle_update_wakeup(&mut self) {
+        self.update_wakeup.clear();
+        let st = self.updater.current_state();
+        match st {
+            UpdateState::UpdateAvailable(rel) => {
+                if self.update_prompted_tag.as_deref() != Some(rel.tag_name.as_str()) {
+                    self.update_prompted_tag = Some(rel.tag_name.clone());
+                    self.recompute_layout();
+                    self.invalidate_rect(self.layout.top_bar);
+                    self.prompt_update_dialog(rel);
+                }
+            }
+            UpdateState::Downloading { .. } => {
+                self.recompute_layout();
+                self.invalidate_rect(self.layout.top_bar);
+            }
+            UpdateState::ReadyToInstall { msi_path, .. } => {
+                if !self.update_install_launched {
+                    self.update_install_launched = true;
+                    match launch_msi_installer(&msi_path) {
+                        Ok(()) => unsafe {
+                            PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+                        },
+                        Err(e) => self.show_toast(e),
+                    }
+                }
+            }
+            UpdateState::UpToDate {
+                current,
+                manual: true,
+            } => {
+                if !self.update_feedback_handled {
+                    self.update_feedback_handled = true;
+                    self.show_toast(format!("Hitam v{} sudah terbaru", current));
+                }
+            }
+            UpdateState::Error {
+                message,
+                manual: true,
+            } => {
+                if !self.update_feedback_handled {
+                    self.update_feedback_handled = true;
+                    self.show_toast(format!("Update gagal: {}", message));
+                }
+            }
+            _ => {}
+        }
+        self.sync_timer();
+    }
+
+    fn handle_trim_wakeup(&mut self) {
+        self.trim_wakeup.clear();
+        self.recompute_layout();
+        self.update_video_hwnd_bounds();
+        self.sync_timer();
+        self.invalidate_rect(self.layout.bottom_dock);
+    }
+
+    fn handle_mpv_wakeup(&mut self) {
+        let Some(p) = self.player.as_mut() else {
+            return;
+        };
+        let poll = p.poll_events();
+
+        if poll.newly_loaded {
+            self.trim_start = 0.0;
+            self.trim_end = p.state.duration;
+            self.eof_handled = false;
+            self.recompute_layout();
+            self.update_video_hwnd_bounds();
+            self.sync_window_title();
+            self.sync_timer();
+            self.invalidate_all();
             return;
         }
 
-        let paths: Vec<PathBuf> = dropped
-            .into_iter()
-            .map(|f| f.path().to_path_buf())
-            .filter(|p| !p.as_os_str().is_empty())
-            .collect();
-        if paths.is_empty() {
+        if p.state.is_loaded && p.state.duration > 0.0 && self.trim_end <= 0.0 {
+            self.trim_end = p.state.duration;
+        }
+
+        // Loop Work Area preview
+        if self.trim_loop_preview
+            && p.state.is_loaded
+            && !p.state.paused
+            && self.trim_end > self.trim_start + 0.1
+        {
+            if p.state.time_pos >= self.trim_end || p.state.time_pos < self.trim_start - 0.5 {
+                p.seek_absolute(self.trim_start);
+            }
+        }
+
+        // Auto-advance playlist at EOF
+        let should_advance = self.auto_advance
+            && !self.trim_loop_preview
+            && p.state.is_loaded
+            && p.state.eof_reached
+            && !self.eof_handled;
+        if should_advance {
+            self.eof_handled = true;
+            if self
+                .playlist_index
+                .is_some_and(|i| i + 1 < self.playlist.len())
+            {
+                self.play_next();
+                return;
+            }
+        }
+
+        if poll.ui_changed {
+            self.sync_window_title();
+            self.sync_timer();
+            self.recompute_layout();
+            self.update_video_hwnd_bounds();
+            self.invalidate_rect(self.layout.top_bar);
+            self.invalidate_rect(self.layout.bottom_dock);
+            if self.show_right_dock {
+                self.invalidate_rect(self.layout.right_dock);
+            }
+        } else if poll.time_changed && self.chrome_visible {
+            // Throttle timecode/timeline redraws to ~12 Hz — keeps UI CPU < 0.05%!
+            if self.last_time_paint.elapsed().as_millis() >= 80 {
+                self.last_time_paint = Instant::now();
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+        }
+    }
+
+    // ========================================================================
+    // Layout Calculation (Exact Pixel Heights — Zero Stretching!)
+    // ========================================================================
+    fn recompute_layout(&mut self) {
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            GetClientRect(self.hwnd, &mut rc);
+        }
+        let w = (rc.right - rc.left).max(1);
+        let h = (rc.bottom - rc.top).max(1);
+
+        let mut l = LayoutCache::default();
+        l.win_w = w;
+        l.win_h = h;
+
+        let loaded = self.state().is_loaded;
+        let show_chrome = self.chrome_visible || !loaded;
+
+        let top_h = if show_chrome { self.s(28) } else { 0 };
+        let has_trim_status = !matches!(self.trimmer.current_status(), TrimStatus::Idle);
+        let bottom_h = if !show_chrome {
+            0
+        } else if !self.show_trim {
+            self.s(76)
+        } else if has_trim_status {
+            self.s(146)
+        } else {
+            self.s(118)
+        };
+        let right_w = if show_chrome && self.show_right_dock {
+            self.s(250).min(w / 2)
+        } else {
+            0
+        };
+
+        l.top_bar = IRect::new(0, 0, w, top_h);
+        l.bottom_dock = IRect::new(0, (h - bottom_h).max(top_h), w, bottom_h);
+        let mid_h = (l.bottom_dock.y - top_h).max(0);
+        l.right_dock = IRect::new(w - right_w, top_h, right_w, mid_h);
+        l.video_rect = IRect::new(0, top_h, (w - right_w).max(0), mid_h);
+
+        // --- Top bar hit rects ---
+        if show_chrome {
+            let pad = self.s(8);
+            let btn_h = self.s(20);
+            let btn_y = (top_h - btn_h) / 2;
+            let mut x = pad + self.s(22);
+
+            let m_file = IRect::new(x, btn_y, self.s(30), btn_h);
+            l.hits.push((m_file, HitId::MenuFile));
+            x += m_file.w + self.s(2);
+
+            let m_vid = IRect::new(x, btn_y, self.s(38), btn_h);
+            l.hits.push((m_vid, HitId::MenuVideo));
+            x += m_vid.w + self.s(2);
+
+            let m_help = IRect::new(x, btn_y, self.s(34), btn_h);
+            l.hits.push((m_help, HitId::MenuHelp));
+
+            // Right-aligned top bar buttons
+            let mut rx = w - pad;
+            let fs_w = self.s(24);
+            rx -= fs_w;
+            l.hits.push((IRect::new(rx, btn_y, fs_w, btn_h), HitId::FsBtn));
+            rx -= self.s(4);
+
+            let info_w = self.s(38);
+            rx -= info_w;
+            l.hits
+                .push((IRect::new(rx, btn_y, info_w, btn_h), HitId::InfoBtn));
+            rx -= self.s(4);
+
+            let list_w = if self.playlist.len() > 1 {
+                self.s(58)
+            } else {
+                self.s(40)
+            };
+            rx -= list_w;
+            l.hits
+                .push((IRect::new(rx, btn_y, list_w, btn_h), HitId::ListBtn));
+
+            let has_upd_btn = matches!(
+                self.updater.current_state(),
+                UpdateState::UpdateAvailable(_)
+                    | UpdateState::Downloading { .. }
+                    | UpdateState::ReadyToInstall { .. }
+            );
+            if has_upd_btn {
+                rx -= self.s(6);
+                let uw = self.s(86);
+                rx -= uw;
+                l.hits
+                    .push((IRect::new(rx, btn_y, uw, btn_h), HitId::UpdateBtn));
+            }
+        }
+
+        // --- Right dock hit rects ---
+        if right_w > 0 {
+            let rd = l.right_dock;
+            let tab_h = self.s(24);
+            let t1 = IRect::new(rd.x + self.s(4), rd.y + 2, self.s(72), tab_h - 2);
+            let t2 = IRect::new(t1.right() + 2, rd.y + 2, self.s(50), tab_h - 2);
+            let close = IRect::new(rd.right() - self.s(22), rd.y + 2, self.s(20), tab_h - 4);
+            l.hits.push((t1, HitId::TabList));
+            l.hits.push((t2, HitId::TabInfo));
+            l.hits.push((close, HitId::CloseDock));
+
+            if self.right_tab == RightTab::List {
+                let by = rd.y + tab_h + self.s(6);
+                let bh = self.s(20);
+                let b_add = IRect::new(rd.x + self.s(6), by, self.s(46), bh);
+                let b_clr = IRect::new(b_add.right() + self.s(4), by, self.s(44), bh);
+                let b_auto = IRect::new(rd.right() - self.s(76), by, self.s(70), bh);
+                l.hits.push((b_add, HitId::ListAdd));
+                l.hits.push((b_clr, HitId::ListClear));
+                l.hits.push((b_auto, HitId::ListAutoNext));
+
+                let list_top = by + bh + self.s(6);
+                l.list_area = IRect::new(
+                    rd.x + self.s(6),
+                    list_top,
+                    (rd.w - self.s(12)).max(0),
+                    (rd.bottom() - list_top - self.s(6)).max(0),
+                );
+                let row_h = self.s(22);
+                let del_w = self.s(18);
+                for idx in 0..self.playlist.len() {
+                    let ry = l.list_area.y + (idx as i32) * row_h - self.list_scroll;
+                    if ry + row_h <= l.list_area.y || ry >= l.list_area.bottom() {
+                        continue;
+                    }
+                    let row_r = IRect::new(l.list_area.x + 1, ry, (l.list_area.w - 2 - del_w).max(0), row_h);
+                    let del_r = IRect::new(l.list_area.right() - 1 - del_w, ry, del_w, row_h);
+                    l.hits.push((row_r, HitId::ListRow(idx)));
+                    l.hits.push((del_r, HitId::ListDel(idx)));
+                }
+            }
+        }
+
+        // --- Bottom dock hit rects ---
+        if show_chrome && bottom_h > 0 {
+            let bd = l.bottom_dock;
+            let pad_x = self.s(10);
+            let mut y = bd.y + self.s(6);
+
+            // Row 1: Timeline
+            let tl_h = if self.show_trim { self.s(48) } else { self.s(36) };
+            l.timeline = IRect::new(pad_x, y, (w - pad_x * 2).max(40), tl_h);
+            l.tl_inner_left = l.timeline.x + self.s(9);
+            l.tl_inner_right = (l.timeline.right() - self.s(9)).max(l.tl_inner_left + 1);
+            let ruler_h = self.s(17);
+            l.ruler = IRect::new(l.timeline.x + 1, l.timeline.y + 1, l.timeline.w - 2, ruler_h);
+            if self.show_trim {
+                let wa_h = self.s(14);
+                let wa = IRect::new(l.timeline.x + 1, l.ruler.bottom(), l.timeline.w - 2, wa_h);
+                l.workarea = Some(wa);
+                l.track = IRect::new(
+                    l.timeline.x + 1,
+                    wa.bottom() + 1,
+                    l.timeline.w - 2,
+                    (l.timeline.bottom() - 1 - (wa.bottom() + 1)).max(4),
+                );
+            } else {
+                l.workarea = None;
+                l.track = IRect::new(
+                    l.timeline.x + 1,
+                    l.ruler.bottom() + 1,
+                    l.timeline.w - 2,
+                    (l.timeline.bottom() - 1 - (l.ruler.bottom() + 1)).max(4),
+                );
+            }
+            l.hits.push((l.timeline, HitId::Timeline));
+            y += tl_h + self.s(6);
+
+            // Row 2: Transport (exact 22px height)
+            let row_h = self.s(22);
+            let mut x = pad_x;
+            let bw = self.s(23);
+            let play_w = self.s(28);
+            let gap = self.s(4);
+
+            l.hits.push((IRect::new(x, y, bw, row_h), HitId::Prev));
+            x += bw + gap;
+            l.hits.push((IRect::new(x, y, bw, row_h), HitId::FrameBack));
+            x += bw + gap;
+            l.hits
+                .push((IRect::new(x, y, play_w, row_h), HitId::PlayPause));
+            x += play_w + gap;
+            l.hits.push((IRect::new(x, y, bw, row_h), HitId::FrameFwd));
+            x += bw + gap;
+            l.hits.push((IRect::new(x, y, bw, row_h), HitId::Next));
+
+            // Right side of transport row
+            let mut rx = w - pad_x;
+            let trim_w = self.s(56);
+            rx -= trim_w;
+            l.hits
+                .push((IRect::new(rx, y, trim_w, row_h), HitId::TrimToggle));
+            rx -= self.s(10);
+
+            let sub_w = self.s(36);
+            rx -= sub_w;
+            l.hits
+                .push((IRect::new(rx, y, sub_w, row_h), HitId::SubMenu));
+            rx -= gap;
+
+            let aud_count = self
+                .state()
+                .tracks
+                .iter()
+                .filter(|t| t.track_type == "audio")
+                .count();
+            if aud_count > 1 {
+                let aud_w = self.s(36);
+                rx -= aud_w;
+                l.hits
+                    .push((IRect::new(rx, y, aud_w, row_h), HitId::AudioMenu));
+                rx -= gap;
+            }
+
+            let spd_w = self.s(42);
+            rx -= spd_w;
+            l.hits
+                .push((IRect::new(rx, y, spd_w, row_h), HitId::SpeedMenu));
+            rx -= self.s(10);
+
+            let vol_w = self.s(76);
+            rx -= vol_w;
+            l.vol_track = IRect::new(rx, y, vol_w, row_h);
+            l.hits.push((l.vol_track, HitId::VolumeTrack));
+            rx -= gap;
+
+            rx -= bw;
+            l.hits.push((IRect::new(rx, y, bw, row_h), HitId::Mute));
+
+            y += row_h + self.s(6);
+
+            // Row 3: Compact 1-line Trim Strip (when show_trim)
+            if self.show_trim {
+                let ty = y + self.s(5);
+                let mut tx = pad_x + self.s(6);
+
+                let in_w = self.s(44);
+                l.hits.push((IRect::new(tx, ty, in_w, row_h), HitId::TrimIn));
+                tx += in_w + gap;
+
+                let pill_w = self.s(54);
+                l.hits
+                    .push((IRect::new(tx, ty, pill_w, row_h), HitId::TrimInJump));
+                tx += pill_w + self.s(6);
+
+                let out_w = self.s(50);
+                l.hits
+                    .push((IRect::new(tx, ty, out_w, row_h), HitId::TrimOut));
+                tx += out_w + gap;
+
+                l.hits
+                    .push((IRect::new(tx, ty, pill_w, row_h), HitId::TrimOutJump));
+                tx += pill_w + self.s(70); // leaves room for (dur) + sep
+
+                let loop_w = self.s(40);
+                l.hits
+                    .push((IRect::new(tx, ty, loop_w, row_h), HitId::TrimLoop));
+                tx += loop_w + gap;
+
+                let rst_w = self.s(44);
+                l.hits
+                    .push((IRect::new(tx, ty, rst_w, row_h), HitId::TrimReset));
+                tx += rst_w + self.s(10);
+
+                let mode_w = self.s(114);
+                l.hits
+                    .push((IRect::new(tx, ty, mode_w, row_h), HitId::TrimModeMenu));
+                tx += mode_w + self.s(6);
+
+                let sub_chk_w = self.s(42);
+                l.hits
+                    .push((IRect::new(tx, ty, sub_chk_w, row_h), HitId::TrimSubCheck));
+
+                let exp_w = self.s(102);
+                let exp_x = w - pad_x - self.s(6) - exp_w;
+                l.hits
+                    .push((IRect::new(exp_x, ty, exp_w, row_h), HitId::TrimExport));
+
+                if has_trim_status {
+                    let sy = ty + row_h + self.s(5);
+                    let sh = self.s(20);
+                    match self.trimmer.current_status() {
+                        TrimStatus::Running { .. } => {
+                            let sw = self.s(48);
+                            l.hits.push((
+                                IRect::new(w - pad_x - self.s(6) - sw, sy, sw, sh),
+                                HitId::TrimStop,
+                            ));
+                        }
+                        TrimStatus::Done { .. } => {
+                            let mut sx = w - pad_x - self.s(6);
+                            let xw = self.s(22);
+                            sx -= xw;
+                            l.hits.push((IRect::new(sx, sy, xw, sh), HitId::TrimDismiss));
+                            sx -= gap;
+                            let fw = self.s(52);
+                            sx -= fw;
+                            l.hits
+                                .push((IRect::new(sx, sy, fw, sh), HitId::TrimOpenFolder));
+                            sx -= gap;
+                            let pw = self.s(46);
+                            sx -= pw;
+                            l.hits.push((IRect::new(sx, sy, pw, sh), HitId::TrimPlayOut));
+                        }
+                        TrimStatus::Failed { .. } | TrimStatus::Cancelled => {
+                            let xw = self.s(22);
+                            l.hits.push((
+                                IRect::new(w - pad_x - self.s(6) - xw, sy, xw, sh),
+                                HitId::TrimDismiss,
+                            ));
+                        }
+                        TrimStatus::Idle => {}
+                    }
+                }
+            }
+        }
+
+        // --- Welcome screen buttons (when no video loaded) ---
+        if !loaded && self.init_error.is_none() {
+            let vr = l.video_rect;
+            let card_w = self.s(360);
+            let card_h = self.s(154);
+            let cx = vr.x + (vr.w - card_w) / 2;
+            let cy = vr.y + (vr.h - card_h) / 2;
+            let by = cy + self.s(74);
+            let bh = self.s(28);
+            let b1_w = self.s(164);
+            let b2_w = self.s(98);
+            let bx = cx + (card_w - (b1_w + self.s(8) + b2_w)) / 2;
+            l.hits.push((IRect::new(bx, by, b1_w, bh), HitId::WelcomeOpen));
+            l.hits.push((
+                IRect::new(bx + b1_w + self.s(8), by, b2_w, bh),
+                HitId::WelcomeUrl,
+            ));
+        }
+
+        self.layout = l;
+    }
+
+    // Double-buffered GDI dirty-rect painting (only allocates the dirty region — near-zero CPU!)
+    fn paint(&mut self, hdc_screen: HDC, dirty: RECT) {
+        let dx = dirty.left.max(0);
+        let dy = dirty.top.max(0);
+        let dw = (dirty.right.min(self.layout.win_w) - dx).max(0);
+        let dh = (dirty.bottom.min(self.layout.win_h) - dy).max(0);
+        if dw <= 0 || dh <= 0 {
             return;
+        }
+
+        unsafe {
+            let mem_dc = CreateCompatibleDC(hdc_screen);
+            let bmp = CreateCompatibleBitmap(hdc_screen, dw, dh);
+            let old_bmp = SelectObject(mem_dc, bmp);
+            SetViewportOrgEx(mem_dc, -dx, -dy, std::ptr::null_mut());
+
+            self.paint_scene(mem_dc, IRect::new(dx, dy, dw, dh));
+
+            SetViewportOrgEx(mem_dc, 0, 0, std::ptr::null_mut());
+            BitBlt(hdc_screen, dx, dy, dw, dh, mem_dc, 0, 0, SRCCOPY);
+            SelectObject(mem_dc, old_bmp);
+            DeleteObject(bmp);
+            DeleteDC(mem_dc);
+        }
+    }
+
+    fn paint_scene(&self, hdc: HDC, dirty: IRect) {
+        let l = &self.layout;
+        let st = self.state();
+
+        let overlaps = |a: IRect, b: IRect| -> bool {
+            a.w > 0 && a.h > 0 && a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+        };
+
+        // Only paint panels intersecting the dirty rect!
+        if !st.is_loaded && overlaps(l.video_rect, dirty) {
+            fill_rect(hdc, l.video_rect, CS6_COMP_BG);
+            if let Some(ref err) = self.init_error {
+                let box_w = self.s(480).min(l.video_rect.w - 24);
+                let box_h = self.s(90);
+                let r = IRect::new(
+                    l.video_rect.cx() - box_w / 2,
+                    l.video_rect.cy() - box_h / 2,
+                    box_w,
+                    box_h,
+                );
+                fill_rect(hdc, r, rgb(44, 24, 24));
+                stroke_rect(hdc, r, AE_RED);
+                draw_text(
+                    hdc,
+                    IRect::new(r.x + 12, r.y + 8, r.w - 24, r.h - 16),
+                    err,
+                    self.fonts.mono,
+                    CS6_TEXT_BRIGHT,
+                    DT_CENTER | DT_VCENTER,
+                );
+            } else {
+                self.paint_welcome(hdc);
+            }
+        } else if overlaps(l.video_rect, dirty) {
+            fill_rect(hdc, l.video_rect, CS6_COMP_BG);
+        }
+
+        if l.top_bar.h > 0 && overlaps(l.top_bar, dirty) {
+            self.paint_top_bar(hdc);
+        }
+        if l.right_dock.w > 0 && overlaps(l.right_dock, dirty) {
+            self.paint_right_dock(hdc);
+        }
+        if l.bottom_dock.h > 0 && overlaps(l.bottom_dock, dirty) {
+            self.paint_bottom_dock(hdc);
+        }
+
+        if let Some(ref toast) = self.toast {
+            if Instant::now() < toast.until {
+                let tw = measure_text_width(hdc, &toast.text, self.fonts.mono) + self.s(20);
+                let th = self.s(22);
+                let tr = IRect::new(l.win_w / 2 - tw / 2, l.top_bar.bottom() + self.s(8), tw, th);
+                if overlaps(tr, dirty) {
+                    fill_rect(hdc, tr, rgb(24, 24, 24));
+                    stroke_rect(hdc, tr, AE_BLUE);
+                    draw_text(
+                        hdc,
+                        tr,
+                        &toast.text,
+                        self.fonts.mono,
+                        CS6_TEXT_BRIGHT,
+                        DT_CENTER | DT_VCENTER,
+                    );
+                }
+            }
+        }
+    }
+
+    fn paint_top_bar(&self, hdc: HDC) {
+        let l = &self.layout;
+        let st = self.state();
+        let bar = l.top_bar;
+
+        fill_rect(hdc, bar, CS6_BAR);
+        hline(hdc, bar.x, bar.right(), bar.bottom() - 1, CS6_GUTTER);
+
+        // Classic AE purple [Ht] mini badge
+        let badge = IRect::new(self.s(8), (bar.h - self.s(17)) / 2, self.s(18), self.s(17));
+        fill_rect(hdc, badge, AE_PURPLE_BG);
+        stroke_rect(hdc, badge, AE_PURPLE);
+        draw_text(
+            hdc,
+            badge,
+            "Ht",
+            self.fonts.ui_small,
+            AE_PURPLE,
+            DT_CENTER | DT_VCENTER,
+        );
+
+        // Flat CS6 menus
+        for (id, label) in [
+            (HitId::MenuFile, "File"),
+            (HitId::MenuVideo, "Video"),
+            (HitId::MenuHelp, "Help"),
+        ] {
+            if let Some(r) = l.rect_of(id) {
+                let hov = self.hover_id == id;
+                if hov {
+                    fill_rect(hdc, r, CS6_RAISED);
+                }
+                draw_text(
+                    hdc,
+                    r,
+                    label,
+                    self.fonts.ui,
+                    if hov { CS6_TEXT_BRIGHT } else { CS6_TEXT },
+                    DT_CENTER | DT_VCENTER,
+                );
+            }
+        }
+
+        // Clean concise media specs
+        if let Some(help_r) = l.rect_of(HitId::MenuHelp) {
+            let sx = help_r.right() + self.s(6);
+            draw_cs6_vsep(hdc, sx, (bar.h - self.s(14)) / 2, self.s(14));
+
+            if st.is_loaded {
+                let info = &st.media_info;
+                let mut parts = Vec::new();
+                if info.width > 0 && info.height > 0 {
+                    parts.push(format!("{}x{}", info.width, info.height));
+                }
+                if info.fps > 1.0 {
+                    parts.push(format!("{:.0}fps", info.fps));
+                }
+                let codec = short_codec_name(&info.video_codec);
+                if !codec.is_empty() {
+                    parts.push(codec);
+                }
+                let bps = info.overall_bitrate_bps(st.duration);
+                if bps > 10_000.0 {
+                    parts.push(format_bitrate(bps));
+                }
+                if !info.hwdec_current.is_empty() && info.hwdec_current != "no" {
+                    parts.push(info.hwdec_current.clone());
+                }
+                if !parts.is_empty() {
+                    let max_x = l
+                        .rect_of(HitId::UpdateBtn)
+                        .or_else(|| l.rect_of(HitId::ListBtn))
+                        .map(|r| r.x - self.s(8))
+                        .unwrap_or(bar.right() - self.s(120));
+                    let spec_r = IRect::new(sx + self.s(8), bar.y, (max_x - sx - self.s(8)).max(0), bar.h);
+                    draw_text(
+                        hdc,
+                        spec_r,
+                        &parts.join("  |  "),
+                        self.fonts.mono,
+                        CS6_TEXT_DIM,
+                        DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                    );
+                }
+            }
+        }
+
+        // Right-aligned buttons
+        if let Some(r) = l.rect_of(HitId::UpdateBtn) {
+            let (lbl, accent) = match self.updater.current_state() {
+                UpdateState::UpdateAvailable(rel) => (format!("Update v{}", rel.version), AE_GREEN),
+                UpdateState::Downloading {
+                    downloaded, total, ..
+                } => {
+                    let pct = if total > 0 {
+                        (downloaded as f64 / total as f64 * 100.0) as u32
+                    } else {
+                        0
+                    };
+                    (format!("Unduh {}%", pct), AE_GOLD)
+                }
+                UpdateState::ReadyToInstall { .. } => ("Pasang Update".to_string(), AE_GREEN),
+                _ => (String::new(), AE_GREEN),
+            };
+            if !lbl.is_empty() {
+                draw_cs6_button(
+                    hdc,
+                    r,
+                    &lbl,
+                    self.fonts.ui_small,
+                    true,
+                    self.hover_id == HitId::UpdateBtn,
+                    true,
+                    accent,
+                );
+            }
+        }
+
+        if let Some(r) = l.rect_of(HitId::ListBtn) {
+            let lbl = if self.playlist.len() > 1 {
+                format!("List ({})", self.playlist.len())
+            } else {
+                "List".to_string()
+            };
+            let active = self.show_right_dock && self.right_tab == RightTab::List;
+            draw_cs6_button(
+                hdc,
+                r,
+                &lbl,
+                self.fonts.ui_small,
+                active,
+                self.hover_id == HitId::ListBtn,
+                true,
+                AE_GOLD,
+            );
+        }
+
+        if let Some(r) = l.rect_of(HitId::InfoBtn) {
+            let active = self.show_right_dock && self.right_tab == RightTab::Info;
+            draw_cs6_button(
+                hdc,
+                r,
+                "Info",
+                self.fonts.ui_small,
+                active,
+                self.hover_id == HitId::InfoBtn,
+                true,
+                AE_GOLD,
+            );
+        }
+
+        if let Some(r) = l.rect_of(HitId::FsBtn) {
+            let hov = self.hover_id == HitId::FsBtn;
+            draw_cs6_button_bg(hdc, r, self.fullscreen, hov, true, AE_BLUE);
+            let col = if self.fullscreen {
+                AE_BLUE
+            } else if hov {
+                CS6_TEXT_BRIGHT
+            } else {
+                CS6_TEXT
+            };
+            draw_vec_icon(hdc, r.cx(), r.cy(), VecIcon::Fullscreen, col);
+        }
+    }
+
+    fn paint_right_dock(&self, hdc: HDC) {
+        let l = &self.layout;
+        let rd = l.right_dock;
+        fill_rect(hdc, rd, CS6_PANEL);
+        vline(hdc, rd.x, rd.y, rd.bottom(), CS6_GUTTER);
+
+        let tab_h = self.s(24);
+        fill_rect(hdc, IRect::new(rd.x + 1, rd.y, rd.w - 1, tab_h), CS6_BAR);
+        hline(hdc, rd.x + 1, rd.right(), rd.y + tab_h, CS6_GUTTER);
+
+        for (id, title, active) in [
+            (
+                HitId::TabList,
+                format!("List ({})", self.playlist.len()),
+                self.right_tab == RightTab::List,
+            ),
+            (
+                HitId::TabInfo,
+                "Info".to_string(),
+                self.right_tab == RightTab::Info,
+            ),
+        ] {
+            if let Some(r) = l.rect_of(id) {
+                fill_rect(hdc, r, if active { CS6_PANEL } else { CS6_BAR });
+                if active {
+                    fill_rect(hdc, IRect::new(r.x, r.y, r.w, 2), AE_GOLD);
+                }
+                draw_text(
+                    hdc,
+                    r,
+                    &title,
+                    self.fonts.ui_small,
+                    if active { CS6_TEXT_BRIGHT } else { CS6_TEXT_DIM },
+                    DT_CENTER | DT_VCENTER,
+                );
+            }
+        }
+
+        if let Some(r) = l.rect_of(HitId::CloseDock) {
+            draw_text(
+                hdc,
+                r,
+                "x",
+                self.fonts.ui_small,
+                if self.hover_id == HitId::CloseDock {
+                    CS6_TEXT_BRIGHT
+                } else {
+                    CS6_TEXT_DIM
+                },
+                DT_CENTER | DT_VCENTER,
+            );
+        }
+
+        match self.right_tab {
+            RightTab::List => {
+                if let Some(r) = l.rect_of(HitId::ListAdd) {
+                    draw_cs6_button(
+                        hdc,
+                        r,
+                        "+ File",
+                        self.fonts.ui_small,
+                        false,
+                        self.hover_id == HitId::ListAdd,
+                        true,
+                        AE_BLUE,
+                    );
+                }
+                if let Some(r) = l.rect_of(HitId::ListClear) {
+                    draw_cs6_button(
+                        hdc,
+                        r,
+                        "Clear",
+                        self.fonts.ui_small,
+                        false,
+                        self.hover_id == HitId::ListClear,
+                        true,
+                        AE_RED,
+                    );
+                }
+                if let Some(r) = l.rect_of(HitId::ListAutoNext) {
+                    draw_cs6_button(
+                        hdc,
+                        r,
+                        if self.auto_advance {
+                            "[x] Next"
+                        } else {
+                            "[ ] Next"
+                        },
+                        self.fonts.ui_small,
+                        self.auto_advance,
+                        self.hover_id == HitId::ListAutoNext,
+                        true,
+                        AE_BLUE,
+                    );
+                }
+
+                let area = l.list_area;
+                fill_rect(hdc, area, CS6_WELL);
+                stroke_rect(hdc, area, CS6_BEVEL_LO);
+
+                if self.playlist.is_empty() {
+                    draw_text(
+                        hdc,
+                        area,
+                        "Playlist kosong",
+                        self.fonts.ui_small,
+                        CS6_TEXT_DIM,
+                        DT_CENTER | DT_VCENTER,
+                    );
+                } else {
+                    unsafe {
+                        let rgn = CreateRectRgn(area.x + 1, area.y + 1, area.right() - 1, area.bottom() - 1);
+                        SelectClipRgn(hdc, rgn);
+                        let row_h = self.s(22);
+                        let del_w = self.s(18);
+                        for (idx, path) in self.playlist.iter().enumerate() {
+                            let ry = area.y + (idx as i32) * row_h - self.list_scroll;
+                            if ry + row_h <= area.y || ry >= area.bottom() {
+                                continue;
+                            }
+                            let active = self.playlist_index == Some(idx);
+                            let hov = self.hover_id == HitId::ListRow(idx);
+                            let bg = if active {
+                                rgb(50, 74, 96)
+                            } else if hov {
+                                rgb(52, 52, 52)
+                            } else if idx % 2 == 0 {
+                                CS6_WELL
+                            } else {
+                                CS6_PANEL_ALT
+                            };
+                            fill_rect(hdc, IRect::new(area.x + 1, ry, area.w - 2, row_h), bg);
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let label = format!("{:>2}. {}", idx + 1, name);
+                            draw_text(
+                                hdc,
+                                IRect::new(area.x + 6, ry, (area.w - 10 - del_w).max(0), row_h),
+                                &label,
+                                self.fonts.ui_small,
+                                if active { CS6_TEXT_BRIGHT } else { CS6_TEXT },
+                                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                            );
+                            draw_text(
+                                hdc,
+                                IRect::new(area.right() - 1 - del_w, ry, del_w, row_h),
+                                "x",
+                                self.fonts.ui_small,
+                                if self.hover_id == HitId::ListDel(idx) {
+                                    AE_RED
+                                } else {
+                                    CS6_TEXT_DIM
+                                },
+                                DT_CENTER | DT_VCENTER,
+                            );
+                        }
+                        SelectClipRgn(hdc, std::ptr::null_mut());
+                        DeleteObject(rgn);
+                    }
+                }
+            }
+            RightTab::Info => {
+                let st = self.state();
+                let info = &st.media_info;
+                let rows = [
+                    ("File", st.title.clone()),
+                    ("Resolusi", info.resolution_label()),
+                    ("FPS", format!("{:.2}", info.fps)),
+                    ("Video", short_codec_name(&info.video_codec)),
+                    ("Bitrate", format_bitrate(info.overall_bitrate_bps(st.duration))),
+                    ("HW Decode", info.hwdec_current.clone()),
+                    (
+                        "Audio",
+                        format!("{} {}ch", short_codec_name(&info.audio_codec), info.audio_channels),
+                    ),
+                    ("Ukuran", format_bytes(info.file_size.max(0) as u64)),
+                    ("Engine", "libmpv D3D11".to_string()),
+                    ("Versi", format!("v{}", CURRENT_VERSION)),
+                ];
+                let mut iy = rd.y + tab_h + self.s(10);
+                let rh = self.s(19);
+                let kw = self.s(74);
+                for (k, v) in rows {
+                    draw_text(
+                        hdc,
+                        IRect::new(rd.x + self.s(8), iy, kw, rh),
+                        k,
+                        self.fonts.ui_small,
+                        CS6_TEXT_DIM,
+                        DT_LEFT | DT_VCENTER,
+                    );
+                    let display = if v.is_empty() { "-" } else { &v };
+                    draw_text(
+                        hdc,
+                        IRect::new(rd.x + self.s(8) + kw, iy, (rd.w - self.s(14) - kw).max(0), rh),
+                        display,
+                        self.fonts.mono,
+                        CS6_TEXT,
+                        DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                    );
+                    iy += rh;
+                }
+            }
+        }
+    }
+
+    fn paint_bottom_dock(&self, hdc: HDC) {
+        let l = &self.layout;
+        let st = self.state();
+        let bd = l.bottom_dock;
+
+        fill_rect(hdc, bd, CS6_PANEL);
+        hline(hdc, bd.x, bd.right(), bd.y, CS6_GUTTER);
+        hline(hdc, bd.x, bd.right(), bd.y + 1, CS6_LINE_SUBTLE);
+
+        // 1. AE CS6 Timeline
+        self.paint_timeline(hdc);
+
+        // 2. Transport row
+        let has_prev = self.playlist_index.is_some_and(|i| i > 0);
+        let has_next = self
+            .playlist_index
+            .is_some_and(|i| i + 1 < self.playlist.len());
+        let loaded = st.is_loaded;
+        let is_playing = loaded && !st.paused;
+
+        for (id, icon, active, enabled, accent) in [
+            (HitId::Prev, VecIcon::Prev, false, has_prev, AE_BLUE),
+            (HitId::FrameBack, VecIcon::FrameBack, false, loaded, AE_BLUE),
+            (
+                HitId::PlayPause,
+                if is_playing { VecIcon::Pause } else { VecIcon::Play },
+                is_playing,
+                loaded,
+                AE_BLUE,
+            ),
+            (HitId::FrameFwd, VecIcon::FrameFwd, false, loaded, AE_BLUE),
+            (HitId::Next, VecIcon::Next, false, has_next, AE_BLUE),
+        ] {
+            if let Some(r) = l.rect_of(id) {
+                let hov = self.hover_id == id && enabled;
+                draw_cs6_button_bg(hdc, r, active, hov, enabled, accent);
+                let col = if !enabled {
+                    CS6_TEXT_DISABLED
+                } else if active {
+                    accent
+                } else if hov {
+                    CS6_TEXT_BRIGHT
+                } else {
+                    CS6_TEXT
+                };
+                draw_vec_icon(hdc, r.cx(), r.cy(), icon, col);
+            }
+        }
+
+        // Sunken AE CS6 Blue LCD Timecode
+        if let Some(next_r) = l.rect_of(HitId::Next) {
+            let lcd_x = next_r.right() + self.s(8);
+            let lcd_w = self.s(66);
+            let lcd_r = IRect::new(lcd_x, next_r.y, lcd_w, next_r.h);
+            fill_rect(hdc, lcd_r, CS6_WELL);
+            stroke_rect(hdc, lcd_r, CS6_BEVEL_LO);
+            let tc = if loaded {
+                format_time_short_ms(st.time_pos)
+            } else {
+                "00:00.0".to_string()
+            };
+            draw_text(
+                hdc,
+                lcd_r,
+                &tc,
+                self.fonts.mono_lcd,
+                AE_BLUE,
+                DT_CENTER | DT_VCENTER,
+            );
+
+            let dur_r = IRect::new(lcd_r.right() + self.s(6), next_r.y, self.s(76), next_r.h);
+            draw_text(
+                hdc,
+                dur_r,
+                &format!("/ {}", format_time_compact(st.duration)),
+                self.fonts.mono,
+                CS6_TEXT_DIM,
+                DT_LEFT | DT_VCENTER,
+            );
+        }
+
+        // Volume icon & sleek CS6 volume bar
+        if let Some(r) = l.rect_of(HitId::Mute) {
+            let hov = self.hover_id == HitId::Mute;
+            let icon = if st.muted || st.volume <= 0.1 {
+                VecIcon::Muted
+            } else {
+                VecIcon::Speaker
+            };
+            draw_cs6_button_bg(hdc, r, st.muted, hov, true, AE_RED);
+            let col = if st.muted {
+                AE_RED
+            } else if hov {
+                CS6_TEXT_BRIGHT
+            } else {
+                CS6_TEXT
+            };
+            draw_vec_icon(hdc, r.cx(), r.cy(), icon, col);
+        }
+
+        let vr = l.vol_track;
+        let bar_h = self.s(6);
+        let track_r = IRect::new(vr.x + 2, vr.cy() - bar_h / 2, vr.w - 4, bar_h);
+        fill_rect(hdc, track_r, CS6_WELL);
+        stroke_rect(hdc, track_r, CS6_BEVEL_LO);
+        let vfrac = (st.volume / 150.0).clamp(0.0, 1.0);
+        let fill_w = ((track_r.w - 2) as f64 * vfrac).round() as i32;
+        if fill_w > 0 {
+            fill_rect(
+                hdc,
+                IRect::new(track_r.x + 1, track_r.y + 1, fill_w, track_r.h - 2),
+                if st.muted { CS6_TEXT_DIM } else { AE_BLUE },
+            );
+        }
+        let knob_x = track_r.x + 1 + fill_w;
+        let knob = IRect::new(knob_x - 3, vr.cy() - self.s(6), 7, self.s(12));
+        fill_rect(hdc, knob, CS6_RAISED_HOVER);
+        stroke_rect(hdc, knob, CS6_BEVEL_LO);
+
+        if let Some(r) = l.rect_of(HitId::SpeedMenu) {
+            draw_cs6_button(
+                hdc,
+                r,
+                &format!("{:.2}x", st.speed),
+                self.fonts.mono,
+                (st.speed - 1.0).abs() > 0.01,
+                self.hover_id == HitId::SpeedMenu,
+                true,
+                AE_GOLD,
+            );
+        }
+        if let Some(r) = l.rect_of(HitId::AudioMenu) {
+            draw_cs6_button(
+                hdc,
+                r,
+                "AUD",
+                self.fonts.mono,
+                false,
+                self.hover_id == HitId::AudioMenu,
+                true,
+                AE_BLUE,
+            );
+        }
+        if let Some(r) = l.rect_of(HitId::SubMenu) {
+            let sub_on = st
+                .tracks
+                .iter()
+                .any(|t| t.track_type == "sub" && t.selected && st.sub_visible);
+            draw_cs6_button(
+                hdc,
+                r,
+                "SUB",
+                self.fonts.mono,
+                sub_on,
+                self.hover_id == HitId::SubMenu,
+                true,
+                AE_BLUE,
+            );
+        }
+
+        if let Some(r) = l.rect_of(HitId::TrimToggle) {
+            let hov = self.hover_id == HitId::TrimToggle && loaded;
+            draw_cs6_button_bg(hdc, r, self.show_trim, hov, loaded, AE_GOLD);
+            let col = if !loaded {
+                CS6_TEXT_DISABLED
+            } else if self.show_trim {
+                AE_GOLD
+            } else if hov {
+                CS6_TEXT_BRIGHT
+            } else {
+                CS6_TEXT
+            };
+            draw_vec_icon(hdc, r.x + self.s(11), r.cy(), VecIcon::Trim, col);
+            draw_text(
+                hdc,
+                IRect::new(r.x + self.s(20), r.y, r.w - self.s(22), r.h),
+                "Trim",
+                self.fonts.ui_small,
+                col,
+                DT_LEFT | DT_VCENTER,
+            );
+        }
+
+        // 3. Compact 1-line Trim Strip (when show_trim)
+        if self.show_trim {
+            self.paint_trim_strip(hdc);
+        }
+    }
+
+    fn paint_timeline(&self, hdc: HDC) {
+        let l = &self.layout;
+        let st = self.state();
+        let tl = l.timeline;
+
+        fill_rect(hdc, tl, CS6_WELL);
+        stroke_rect(hdc, tl, CS6_BEVEL_LO);
+
+        fill_rect(hdc, l.ruler, rgb(36, 36, 36));
+        hline(hdc, l.ruler.x, l.ruler.right(), l.ruler.bottom() - 1, CS6_GUTTER);
+
+        if let Some(wa) = l.workarea {
+            fill_rect(hdc, wa, rgb(24, 24, 24));
+            hline(hdc, wa.x, wa.right(), wa.bottom() - 1, CS6_GUTTER);
+        }
+
+        let duration = st.duration;
+        if !st.is_loaded || duration <= 0.0 {
+            return;
+        }
+
+        let inner_w = (l.tl_inner_right - l.tl_inner_left).max(1) as f64;
+        let time_to_x = |t: f64| -> i32 {
+            l.tl_inner_left + ((t / duration).clamp(0.0, 1.0) * inner_w).round() as i32
+        };
+
+        // Time Ruler ticks
+        let major_step = choose_ruler_step(duration, inner_w as f32);
+        let minor_sub = 5;
+        let minor_step = major_step / minor_sub as f64;
+        let mut t = 0.0;
+        let mut idx: u64 = 0;
+        while t <= duration + minor_step * 0.25 {
+            let x = time_to_x(t.min(duration));
+            if idx % (minor_sub as u64) == 0 {
+                vline(hdc, x, l.ruler.bottom() - self.s(6), l.ruler.bottom() - 1, rgb(120, 120, 120));
+                if x < l.tl_inner_right - self.s(32) {
+                    draw_text(
+                        hdc,
+                        IRect::new(x + 3, l.ruler.y + 1, self.s(42), self.s(11)),
+                        &format_time_compact((t + 0.001).min(duration)),
+                        self.fonts.mono_small,
+                        CS6_TEXT_DIM,
+                        DT_LEFT | DT_TOP,
+                    );
+                }
+            } else {
+                vline(hdc, x, l.ruler.bottom() - self.s(3), l.ruler.bottom() - 1, rgb(70, 70, 70));
+            }
+            t += minor_step;
+            idx += 1;
+            if idx > 2000 {
+                break;
+            }
+        }
+
+        let wa_s = time_to_x(self.trim_start);
+        let wa_e = time_to_x(self.trim_end).max(wa_s + 4);
+        let cti_x = time_to_x(st.time_pos);
+
+        // Steel-blue footage bar
+        let clip_bar = IRect::new(
+            l.tl_inner_left,
+            l.track.y + 3,
+            (l.tl_inner_right - l.tl_inner_left).max(1),
+            (l.track.h - 6).max(4),
+        );
+        if self.show_trim {
+            fill_rect(hdc, clip_bar, AE_FOOTAGE_DIM);
+            let ax = wa_s.max(clip_bar.x);
+            let ax2 = wa_e.min(clip_bar.right());
+            if ax2 > ax {
+                let ar = IRect::new(ax, clip_bar.y, ax2 - ax, clip_bar.h);
+                fill_rect(hdc, ar, AE_FOOTAGE_BAR);
+                hline(hdc, ar.x, ar.right(), ar.y + 1, AE_FOOTAGE_HI);
+            }
+        } else {
+            fill_rect(hdc, clip_bar, rgb(44, 52, 60));
+            let px2 = cti_x.clamp(clip_bar.x, clip_bar.right());
+            if px2 > clip_bar.x {
+                let pr = IRect::new(clip_bar.x, clip_bar.y, px2 - clip_bar.x, clip_bar.h);
+                fill_rect(hdc, pr, AE_FOOTAGE_BAR);
+                hline(hdc, pr.x, pr.right(), pr.y + 1, AE_FOOTAGE_HI);
+            }
+        }
+        stroke_rect(hdc, clip_bar, CS6_BEVEL_LO);
+
+        // Work Area brackets when Trim ON
+        if let Some(wa) = l.workarea {
+            let wa_bar = IRect::new(wa_s, wa.y + 2, (wa_e - wa_s).max(4), (wa.h - 4).max(4));
+            fill_rect(hdc, wa_bar, AE_WORKAREA_BAR);
+            stroke_rect(hdc, wa_bar, CS6_BEVEL_LO);
+            let in_h = IRect::new(wa_s - 3, wa.y + 1, 8, (wa.h - 2).max(4));
+            let out_h = IRect::new(wa_e - 5, wa.y + 1, 8, (wa.h - 2).max(4));
+            for h in [in_h, out_h] {
+                fill_rect(hdc, h, AE_GOLD);
+                stroke_rect(hdc, h, CS6_BEVEL_LO);
+            }
+        }
+
+        // Hover timestamp pill on ruler
+        if self.hover_id == HitId::Timeline || matches!(self.drag_mode, DragMode::Playhead | DragMode::WorkAreaStart | DragMode::WorkAreaEnd | DragMode::WorkAreaSlide { .. }) {
+            let mx = self.mouse_pos.0.clamp(l.tl_inner_left, l.tl_inner_right);
+            let frac = ((mx - l.tl_inner_left) as f64 / inner_w).clamp(0.0, 1.0);
+            let tip = if self.show_trim {
+                format_time_short_ms(frac * duration)
+            } else {
+                format_time_compact(frac * duration)
+            };
+            let pw = self.s(46);
+            let px = (mx - pw / 2).clamp(l.ruler.x + 2, l.ruler.right() - pw - 2);
+            let pr = IRect::new(px, l.ruler.y + 1, pw, l.ruler.h - 2);
+            fill_rect(hdc, pr, rgb(18, 18, 18));
+            stroke_rect(hdc, pr, AE_BLUE);
+            draw_text(
+                hdc,
+                pr,
+                &tip,
+                self.fonts.mono_small,
+                CS6_TEXT_BRIGHT,
+                DT_CENTER | DT_VCENTER,
+            );
+        }
+
+        // AE CS6 Current Time Indicator (Blue Shield + Vertical Red Needle)
+        fill_rect(
+            hdc,
+            IRect::new(cti_x, l.ruler.y + 8, 2, (tl.bottom() - (l.ruler.y + 8)).max(1)),
+            AE_CTI_RED,
+        );
+        let pts = [
+            POINT { x: cti_x - 5, y: l.ruler.y + 1 },
+            POINT { x: cti_x + 5, y: l.ruler.y + 1 },
+            POINT { x: cti_x + 5, y: l.ruler.y + 7 },
+            POINT { x: cti_x, y: l.ruler.y + 12 },
+            POINT { x: cti_x - 5, y: l.ruler.y + 7 },
+        ];
+        fill_poly(hdc, &pts, AE_BLUE, Some(CS6_BEVEL_LO));
+    }
+
+    fn paint_trim_strip(&self, hdc: HDC) {
+        let l = &self.layout;
+        let st = self.state();
+        let pad_x = self.s(10);
+        let has_status = !matches!(self.trimmer.current_status(), TrimStatus::Idle);
+        let strip_h = if has_status { self.s(56) } else { self.s(32) };
+        let strip_y = l.bottom_dock.bottom() - self.s(6) - strip_h;
+        let strip = IRect::new(pad_x, strip_y, (l.win_w - pad_x * 2).max(40), strip_h);
+
+        fill_rect(hdc, strip, CS6_BAR);
+        stroke_rect(hdc, strip, CS6_BEVEL_LO);
+
+        if let Some(r) = l.rect_of(HitId::TrimIn) {
+            draw_cs6_button(
+                hdc,
+                r,
+                "In [B]",
+                self.fonts.ui_small,
+                false,
+                self.hover_id == HitId::TrimIn,
+                true,
+                AE_GOLD,
+            );
+        }
+        if let Some(r) = l.rect_of(HitId::TrimInJump) {
+            fill_rect(hdc, r, CS6_WELL);
+            stroke_rect(
+                hdc,
+                r,
+                if self.hover_id == HitId::TrimInJump {
+                    AE_BLUE
+                } else {
+                    CS6_BEVEL_LO
+                },
+            );
+            draw_text(
+                hdc,
+                r,
+                &format_time_short_ms(self.trim_start),
+                self.fonts.mono,
+                AE_BLUE,
+                DT_CENTER | DT_VCENTER,
+            );
+        }
+        if let Some(r) = l.rect_of(HitId::TrimOut) {
+            draw_cs6_button(
+                hdc,
+                r,
+                "Out [N]",
+                self.fonts.ui_small,
+                false,
+                self.hover_id == HitId::TrimOut,
+                true,
+                AE_GOLD,
+            );
+        }
+        if let Some(r) = l.rect_of(HitId::TrimOutJump) {
+            fill_rect(hdc, r, CS6_WELL);
+            stroke_rect(
+                hdc,
+                r,
+                if self.hover_id == HitId::TrimOutJump {
+                    AE_BLUE
+                } else {
+                    CS6_BEVEL_LO
+                },
+            );
+            draw_text(
+                hdc,
+                r,
+                &format_time_short_ms(self.trim_end),
+                self.fonts.mono,
+                AE_BLUE,
+                DT_CENTER | DT_VCENTER,
+            );
+
+            let clip_dur = (self.trim_end - self.trim_start).max(0.0);
+            draw_text(
+                hdc,
+                IRect::new(r.right() + self.s(5), r.y, self.s(60), r.h),
+                &format!("({})", format_time_short_ms(clip_dur)),
+                self.fonts.mono,
+                AE_GOLD,
+                DT_LEFT | DT_VCENTER,
+            );
+        }
+
+        if let Some(r) = l.rect_of(HitId::TrimLoop) {
+            draw_cs6_button(
+                hdc,
+                r,
+                "Loop",
+                self.fonts.ui_small,
+                self.trim_loop_preview,
+                self.hover_id == HitId::TrimLoop,
+                true,
+                AE_GOLD,
+            );
+        }
+        if let Some(r) = l.rect_of(HitId::TrimReset) {
+            draw_cs6_button(
+                hdc,
+                r,
+                "Reset",
+                self.fonts.ui_small,
+                false,
+                self.hover_id == HitId::TrimReset,
+                true,
+                AE_BLUE,
+            );
+        }
+        if let Some(r) = l.rect_of(HitId::TrimModeMenu) {
+            let lbl = match self.trim_mode {
+                TrimMode::LosslessCopy => "Lossless (Asli) v",
+                TrimMode::FrameAccurateMatchBitrate => "Presisi Frame v",
+            };
+            draw_cs6_button(
+                hdc,
+                r,
+                lbl,
+                self.fonts.ui_small,
+                false,
+                self.hover_id == HitId::TrimModeMenu,
+                true,
+                AE_BLUE,
+            );
+        }
+        if let Some(r) = l.rect_of(HitId::TrimSubCheck) {
+            draw_cs6_button(
+                hdc,
+                r,
+                if self.trim_include_subs { "[x] Sub" } else { "[ ] Sub" },
+                self.fonts.ui_small,
+                self.trim_include_subs,
+                self.hover_id == HitId::TrimSubCheck,
+                true,
+                AE_BLUE,
+            );
+        }
+        if let Some(r) = l.rect_of(HitId::TrimExport) {
+            let can = !self.trimmer.is_running()
+                && self.trimmer.ffmpeg_path.is_some()
+                && st.source_path.is_some()
+                && self.trim_end > self.trim_start + 0.05;
+            draw_cs6_accent_button(
+                hdc,
+                r,
+                "Simpan Trim...",
+                self.fonts.ui_bold,
+                AE_GOLD,
+                rgb(18, 14, 8),
+                self.hover_id == HitId::TrimExport,
+                can,
+            );
+        }
+
+        // Status row (running / done / failed)
+        if has_status {
+            let sy = strip.y + self.s(32);
+            let sh = self.s(20);
+            let sx = strip.x + self.s(6);
+            match self.trimmer.current_status() {
+                TrimStatus::Running {
+                    progress,
+                    speed,
+                    elapsed_secs,
+                } => {
+                    let bar_w = (strip.w - self.s(66)).max(40);
+                    let br = IRect::new(sx, sy, bar_w, sh);
+                    fill_rect(hdc, br, CS6_WELL);
+                    stroke_rect(hdc, br, CS6_BEVEL_LO);
+                    let fw = ((bar_w - 2) as f32 * progress.clamp(0.0, 1.0)).round() as i32;
+                    if fw > 0 {
+                        fill_rect(hdc, IRect::new(br.x + 1, br.y + 1, fw, br.h - 2), AE_GOLD);
+                    }
+                    let txt = if speed.is_empty() {
+                        format!("{:.0}% ({:.1}s)", progress * 100.0, elapsed_secs)
+                    } else {
+                        format!("{:.0}% · {} · {:.1}s", progress * 100.0, speed, elapsed_secs)
+                    };
+                    draw_text(
+                        hdc,
+                        br,
+                        &txt,
+                        self.fonts.mono,
+                        CS6_TEXT_BRIGHT,
+                        DT_CENTER | DT_VCENTER,
+                    );
+                    if let Some(r) = l.rect_of(HitId::TrimStop) {
+                        draw_cs6_button(
+                            hdc,
+                            r,
+                            "Stop",
+                            self.fonts.ui_small,
+                            false,
+                            self.hover_id == HitId::TrimStop,
+                            true,
+                            AE_RED,
+                        );
+                    }
+                }
+                TrimStatus::Done {
+                    elapsed_secs,
+                    output_size_bytes,
+                    probe,
+                    ..
+                } => {
+                    let mut msg = format!(
+                        "Selesai ({:.1}s) · {}",
+                        elapsed_secs,
+                        format_bytes(output_size_bytes)
+                    );
+                    if let Some(p) = probe {
+                        if p.width > 0 && p.height > 0 {
+                            msg.push_str(&format!(" · {}x{}", p.width, p.height));
+                        }
+                        let bps = if p.video_bitrate_bps > 0 {
+                            p.video_bitrate_bps as f64
+                        } else {
+                            p.overall_bitrate_bps as f64
+                        };
+                        if bps > 10_000.0 {
+                            msg.push_str(&format!(" · {}", format_bitrate(bps)));
+                        }
+                    }
+                    draw_text(
+                        hdc,
+                        IRect::new(sx, sy, (strip.w - self.s(146)).max(0), sh),
+                        &msg,
+                        self.fonts.mono,
+                        AE_GREEN,
+                        DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                    );
+                    if let Some(r) = l.rect_of(HitId::TrimPlayOut) {
+                        draw_cs6_button(
+                            hdc,
+                            r,
+                            "Putar",
+                            self.fonts.ui_small,
+                            false,
+                            self.hover_id == HitId::TrimPlayOut,
+                            true,
+                            AE_BLUE,
+                        );
+                    }
+                    if let Some(r) = l.rect_of(HitId::TrimOpenFolder) {
+                        draw_cs6_button(
+                            hdc,
+                            r,
+                            "Folder",
+                            self.fonts.ui_small,
+                            false,
+                            self.hover_id == HitId::TrimOpenFolder,
+                            true,
+                            AE_BLUE,
+                        );
+                    }
+                    if let Some(r) = l.rect_of(HitId::TrimDismiss) {
+                        draw_cs6_button(
+                            hdc,
+                            r,
+                            "x",
+                            self.fonts.ui_small,
+                            false,
+                            self.hover_id == HitId::TrimDismiss,
+                            true,
+                            AE_RED,
+                        );
+                    }
+                }
+                TrimStatus::Failed { error } => {
+                    draw_text(
+                        hdc,
+                        IRect::new(sx, sy, (strip.w - self.s(40)).max(0), sh),
+                        &format!("Gagal: {}", error),
+                        self.fonts.ui_small,
+                        AE_RED,
+                        DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                    );
+                    if let Some(r) = l.rect_of(HitId::TrimDismiss) {
+                        draw_cs6_button(
+                            hdc,
+                            r,
+                            "x",
+                            self.fonts.ui_small,
+                            false,
+                            self.hover_id == HitId::TrimDismiss,
+                            true,
+                            AE_RED,
+                        );
+                    }
+                }
+                TrimStatus::Cancelled => {
+                    draw_text(
+                        hdc,
+                        IRect::new(sx, sy, self.s(180), sh),
+                        "Trim dibatalkan.",
+                        self.fonts.ui_small,
+                        CS6_TEXT_DIM,
+                        DT_LEFT | DT_VCENTER,
+                    );
+                    if let Some(r) = l.rect_of(HitId::TrimDismiss) {
+                        draw_cs6_button(
+                            hdc,
+                            r,
+                            "x",
+                            self.fonts.ui_small,
+                            false,
+                            self.hover_id == HitId::TrimDismiss,
+                            true,
+                            AE_BLUE,
+                        );
+                    }
+                }
+                TrimStatus::Idle => {}
+            }
+        }
+    }
+
+    fn paint_welcome(&self, hdc: HDC) {
+        let vr = self.layout.video_rect;
+        let card_w = self.s(360);
+        let card_h = self.s(154);
+        let card = IRect::new(
+            vr.x + (vr.w - card_w) / 2,
+            vr.y + (vr.h - card_h) / 2,
+            card_w,
+            card_h,
+        );
+        fill_rect(hdc, card, CS6_PANEL);
+        hline(hdc, card.x + 1, card.right() - 1, card.y + 1, CS6_LINE_SUBTLE);
+        stroke_rect(hdc, card, CS6_BEVEL_LO);
+
+        draw_text(
+            hdc,
+            IRect::new(card.x, card.y + self.s(18), card.w, self.s(28)),
+            "HITAM",
+            self.fonts.ui_title,
+            CS6_TEXT_BRIGHT,
+            DT_CENTER | DT_VCENTER,
+        );
+        draw_text(
+            hdc,
+            IRect::new(card.x, card.y + self.s(48), card.w, self.s(18)),
+            "Drop video ke sini atau buka file",
+            self.fonts.ui,
+            CS6_TEXT_DIM,
+            DT_CENTER | DT_VCENTER,
+        );
+
+        if let Some(r) = self.layout.rect_of(HitId::WelcomeOpen) {
+            draw_cs6_accent_button(
+                hdc,
+                r,
+                "Buka File (Ctrl+O)",
+                self.fonts.ui_bold,
+                AE_BLUE,
+                rgb(14, 20, 28),
+                self.hover_id == HitId::WelcomeOpen,
+                true,
+            );
+        }
+        if let Some(r) = self.layout.rect_of(HitId::WelcomeUrl) {
+            draw_cs6_button(
+                hdc,
+                r,
+                "Buka URL",
+                self.fonts.ui,
+                false,
+                self.hover_id == HitId::WelcomeUrl,
+                true,
+                AE_BLUE,
+            );
+        }
+
+        draw_text(
+            hdc,
+            IRect::new(card.x + self.s(8), card.bottom() - self.s(30), card.w - self.s(16), self.s(18)),
+            "Space: Play  |  B / N: Trim In / Out  |  T: Trim  |  F: Fullscreen",
+            self.fonts.mono_small,
+            CS6_TEXT_DIM,
+            DT_CENTER | DT_VCENTER,
+        );
+    }
+
+    // ========================================================================
+    // Native Win32 Popup Menus (Zero Airspace Conflict Over D3D11 Video!)
+    // ========================================================================
+    fn show_popup_menu(&self, anchor: HitId, items: &[(u32, &str, bool, bool)]) -> u32 {
+        unsafe {
+            let hmenu = CreatePopupMenu();
+            for &(id, text, enabled, checked) in items {
+                if id == 0 {
+                    AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
+                } else {
+                    let mut flags = MF_STRING;
+                    if !enabled {
+                        flags |= MF_GRAYED;
+                    }
+                    if checked {
+                        flags |= MF_CHECKED;
+                    }
+                    let wide = to_wide(text);
+                    AppendMenuW(hmenu, flags, id as usize, wide.as_ptr());
+                }
+            }
+            let r = self
+                .layout
+                .rect_of(anchor)
+                .unwrap_or(IRect::new(self.mouse_pos.0, self.mouse_pos.1, 1, 1));
+            let mut pt = POINT {
+                x: r.x,
+                y: r.bottom(),
+            };
+            ClientToScreen(self.hwnd, &mut pt);
+            let cmd = TrackPopupMenuEx(
+                hmenu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN,
+                pt.x,
+                pt.y,
+                self.hwnd,
+                std::ptr::null(),
+            );
+            DestroyMenu(hmenu);
+            cmd as u32
+        }
+    }
+
+    fn open_file_menu(&mut self) {
+        let loaded = self.state().is_loaded;
+        let has_path = self.state().source_path.is_some();
+        let cmd = self.show_popup_menu(
+            HitId::MenuFile,
+            &[
+                (1, "Buka File...\tCtrl+O", true, false),
+                (2, "Buka URL...\tCtrl+U", true, false),
+                (0, "", true, false),
+                (3, "Muat Subtitle...", loaded, false),
+                (4, "Simpan Trim...\tCtrl+E", loaded && has_path, false),
+                (5, "Snapshot PNG\tF12", loaded, false),
+                (0, "", true, false),
+                (6, "Buka Folder File", has_path, false),
+                (7, "Keluar", true, false),
+            ],
+        );
+        match cmd {
+            1 => self.open_file_dialog(),
+            2 => self.prompt_url_dialog(),
+            3 => self.open_subtitle_dialog(),
+            4 => self.trigger_trim_export(),
+            5 => self.take_screenshot(),
+            6 => {
+                if let Some(p) = self.state().source_path.as_deref() {
+                    reveal_in_explorer(p);
+                }
+            }
+            7 => unsafe {
+                PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+            },
+            _ => {}
+        }
+    }
+
+    fn open_video_menu(&mut self) {
+        let loaded = self.state().is_loaded;
+        let rot_lbl = format!("Putar 90° ({}°)\tR", self.state().video_rotate);
+        let hw_on = self.state().hwdec_enabled;
+        let cmd = self.show_popup_menu(
+            HitId::MenuVideo,
+            &[
+                (1, &rot_lbl, loaded, false),
+                (2, "Hardware Decode (D3D11VA)", loaded, hw_on),
+                (0, "", true, false),
+                (3, "Auto-Hide Panel saat Play", true, self.autohide_in_window),
+                (4, "Always on Top\tCtrl+T", true, self.always_on_top),
+            ],
+        );
+        match cmd {
+            1 => {
+                if let Some(p) = self.player.as_mut() {
+                    p.rotate_video_cw();
+                }
+            }
+            2 => {
+                if let Some(p) = self.player.as_mut() {
+                    p.toggle_hwdec();
+                }
+            }
+            3 => {
+                self.autohide_in_window = !self.autohide_in_window;
+                self.chrome_visible = true;
+                self.sync_timer();
+            }
+            4 => self.toggle_always_on_top(),
+            _ => {}
+        }
+    }
+
+    fn open_help_menu(&mut self) {
+        let upd_lbl = format!("Cek Update GitHub (v{})", CURRENT_VERSION);
+        let cmd = self.show_popup_menu(
+            HitId::MenuHelp,
+            &[
+                (1, "Pintasan Keyboard", true, false),
+                (0, "", true, false),
+                (2, &upd_lbl, !self.updater.is_busy(), false),
+                (3, "Buka GitHub (Kibo4aa/Hitam)", true, false),
+            ],
+        );
+        match cmd {
+            1 => {
+                let text = "Space: Play / Pause\nLeft / Right: Seek 5s (Shift = 1s)\n, / . atau PgUp / PgDn: Frame Mundur / Maju\nB / N (atau I / O): Set Trim In / Out\nT / L: Toggle Trim / Loop Work Area\nCtrl+E: Simpan Trim Lossless\nUp / Down / Scroll: Volume (M = Mute)\n[ / ] / Backspace: Kecepatan Putar\nS / Z / X: Subtitle / Delay\nP / Tab / F: List / Info / Fullscreen\nF12 / R: Snapshot PNG / Putar 90°\nCtrl+O / Ctrl+U / Ctrl+T: File / URL / Always on Top";
+                let wt = to_wide(text);
+                let wc = to_wide("Pintasan Keyboard — Hitam");
+                unsafe {
+                    MessageBoxW(self.hwnd, wt.as_ptr(), wc.as_ptr(), MB_OK | MB_ICONINFORMATION);
+                }
+            }
+            2 => self.trigger_manual_update_check(),
+            3 => open_url_in_browser(&releases_page_url()),
+            _ => {}
+        }
+    }
+
+    fn open_speed_menu(&mut self) {
+        let cur = self.state().speed;
+        let speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+        let labels: Vec<String> = speeds.iter().map(|s| format!("{:.2}x", s)).collect();
+        let items: Vec<(u32, &str, bool, bool)> = speeds
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| ((i + 1) as u32, labels[i].as_str(), true, (cur - s).abs() < 0.01))
+            .collect();
+        let cmd = self.show_popup_menu(HitId::SpeedMenu, &items);
+        if cmd >= 1 && (cmd as usize) <= speeds.len() {
+            let sp = speeds[(cmd - 1) as usize];
+            if let Some(p) = self.player.as_mut() {
+                p.set_speed(sp);
+            }
+            self.invalidate_rect(self.layout.bottom_dock);
+        }
+    }
+
+    fn open_audio_menu(&mut self) {
+        let tracks: Vec<_> = self
+            .state()
+            .tracks
+            .iter()
+            .filter(|t| t.track_type == "audio")
+            .cloned()
+            .collect();
+        let labels: Vec<String> = tracks.iter().map(|t| t.display_label()).collect();
+        let mut items: Vec<(u32, &str, bool, bool)> = vec![(
+            1,
+            "Off",
+            true,
+            tracks.iter().all(|t| !t.selected),
+        )];
+        for (i, t) in tracks.iter().enumerate() {
+            items.push(((i + 2) as u32, labels[i].as_str(), true, t.selected));
+        }
+        let cmd = self.show_popup_menu(HitId::AudioMenu, &items);
+        if cmd == 1 {
+            if let Some(p) = self.player.as_mut() {
+                p.set_audio_track(None);
+            }
+        } else if cmd >= 2 && ((cmd - 2) as usize) < tracks.len() {
+            let id = tracks[(cmd - 2) as usize].id;
+            if let Some(p) = self.player.as_mut() {
+                p.set_audio_track(Some(id));
+            }
+        }
+    }
+
+    fn open_sub_menu(&mut self) {
+        let tracks: Vec<_> = self
+            .state()
+            .tracks
+            .iter()
+            .filter(|t| t.track_type == "sub")
+            .cloned()
+            .collect();
+        let sub_vis = self.state().sub_visible;
+        let delay = self.state().sub_delay;
+        let labels: Vec<String> = tracks.iter().map(|t| t.display_label()).collect();
+        let any_active = tracks.iter().any(|t| t.selected && sub_vis);
+
+        let mut items: Vec<(u32, &str, bool, bool)> = vec![(1, "Off", true, !any_active)];
+        for (i, t) in tracks.iter().enumerate() {
+            items.push(((i + 10) as u32, labels[i].as_str(), true, t.selected && sub_vis));
+        }
+        let delay_lbl = format!("Delay saat ini: {:+.1}s (Reset)", delay);
+        items.push((0, "", true, false));
+        items.push((2, "+ Muat File Subtitle...", true, false));
+        items.push((0, "", true, false));
+        items.push((3, "Delay -0.1s\tZ", true, false));
+        items.push((4, &delay_lbl, true, false));
+        items.push((5, "Delay +0.1s\tX", true, false));
+
+        let cmd = self.show_popup_menu(HitId::SubMenu, &items);
+        match cmd {
+            1 => {
+                if let Some(p) = self.player.as_mut() {
+                    p.set_sub_track(None);
+                }
+            }
+            2 => self.open_subtitle_dialog(),
+            3 => {
+                if let Some(p) = self.player.as_mut() {
+                    p.set_sub_delay(delay - 0.1);
+                }
+            }
+            4 => {
+                if let Some(p) = self.player.as_mut() {
+                    p.set_sub_delay(0.0);
+                }
+            }
+            5 => {
+                if let Some(p) = self.player.as_mut() {
+                    p.set_sub_delay(delay + 0.1);
+                }
+            }
+            c if c >= 10 && ((c - 10) as usize) < tracks.len() => {
+                let id = tracks[(c - 10) as usize].id;
+                if let Some(p) = self.player.as_mut() {
+                    p.set_sub_track(Some(id));
+                }
+            }
+            _ => {}
+        }
+        self.invalidate_rect(self.layout.bottom_dock);
+    }
+
+    fn open_trim_mode_menu(&mut self) {
+        let cmd = self.show_popup_menu(
+            HitId::TrimModeMenu,
+            &[
+                (
+                    1,
+                    "Lossless Copy (100% Bitrate & Resolusi Asli · Instan)",
+                    true,
+                    self.trim_mode == TrimMode::LosslessCopy,
+                ),
+                (
+                    2,
+                    "Presisi Frame (Resolusi & Bitrate Disamakan)",
+                    true,
+                    self.trim_mode == TrimMode::FrameAccurateMatchBitrate,
+                ),
+            ],
+        );
+        match cmd {
+            1 => self.trim_mode = TrimMode::LosslessCopy,
+            2 => self.trim_mode = TrimMode::FrameAccurateMatchBitrate,
+            _ => {}
+        }
+        self.invalidate_rect(self.layout.bottom_dock);
+    }
+
+    fn prompt_url_dialog(&mut self) {
+        if let Some(url) = show_url_input_modal(self.hwnd, self.hinstance) {
+            self.open_url(&url);
+        }
+    }
+
+    // ========================================================================
+    // Pointer, Keyboard & Drag-and-Drop Handlers
+    // ========================================================================
+    fn x_to_time(&self, x: i32) -> f64 {
+        let dur = self.state().duration;
+        let w = (self.layout.tl_inner_right - self.layout.tl_inner_left).max(1) as f64;
+        let frac = ((x - self.layout.tl_inner_left) as f64 / w).clamp(0.0, 1.0);
+        frac * dur
+    }
+
+    fn time_to_x(&self, t: f64) -> i32 {
+        let dur = self.state().duration.max(0.001);
+        let w = (self.layout.tl_inner_right - self.layout.tl_inner_left).max(1) as f64;
+        self.layout.tl_inner_left + ((t / dur).clamp(0.0, 1.0) * w).round() as i32
+    }
+
+    fn on_lbutton_down(&mut self, x: i32, y: i32) {
+        self.last_interaction = Instant::now();
+        let hit = self.layout.hit_test(x, y);
+
+        match hit {
+            HitId::Timeline if self.state().is_loaded && self.state().duration > 0.0 => {
+                let in_wa = self
+                    .layout
+                    .workarea
+                    .is_some_and(|wa| y >= wa.y - 2 && y <= wa.bottom() + 2);
+                let ws = self.time_to_x(self.trim_start);
+                let we = self.time_to_x(self.trim_end);
+
+                if in_wa && (x - ws).abs() <= 10 {
+                    self.drag_mode = DragMode::WorkAreaStart;
+                } else if in_wa && (x - we).abs() <= 10 {
+                    self.drag_mode = DragMode::WorkAreaEnd;
+                } else if in_wa && x > ws + 10 && x < we - 10 {
+                    let grab_t = self.x_to_time(x);
+                    self.drag_mode = DragMode::WorkAreaSlide {
+                        grab_offset_ms: ((grab_t - self.trim_start) * 1000.0) as i64,
+                        span_ms: ((self.trim_end - self.trim_start) * 1000.0) as i64,
+                    };
+                } else {
+                    self.drag_mode = DragMode::Playhead;
+                    let t = self.x_to_time(x);
+                    if let Some(p) = self.player.as_mut() {
+                        p.seek_absolute(t);
+                    }
+                }
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            HitId::VolumeTrack => {
+                self.drag_mode = DragMode::Volume;
+                self.apply_volume_from_x(x);
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+            }
+            HitId::MenuFile => self.open_file_menu(),
+            HitId::MenuVideo => self.open_video_menu(),
+            HitId::MenuHelp => self.open_help_menu(),
+            HitId::UpdateBtn => match self.updater.current_state() {
+                UpdateState::UpdateAvailable(rel) => self.prompt_update_dialog(rel),
+                UpdateState::Downloading { .. } => {
+                    let wt = to_wide("Batalkan pengunduhan update?");
+                    let wc = to_wide("Hitam");
+                    if unsafe { MessageBoxW(self.hwnd, wt.as_ptr(), wc.as_ptr(), MB_YESNO) } == IDYES {
+                        self.updater.cancel();
+                    }
+                }
+                UpdateState::ReadyToInstall { msi_path, .. } => {
+                    if launch_msi_installer(&msi_path).is_ok() {
+                        unsafe {
+                            PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            HitId::ListBtn => {
+                if self.show_right_dock && self.right_tab == RightTab::List {
+                    self.show_right_dock = false;
+                } else {
+                    self.show_right_dock = true;
+                    self.right_tab = RightTab::List;
+                }
+                self.recompute_layout();
+                self.update_video_hwnd_bounds();
+                self.invalidate_all();
+            }
+            HitId::InfoBtn => {
+                if self.show_right_dock && self.right_tab == RightTab::Info {
+                    self.show_right_dock = false;
+                } else {
+                    self.show_right_dock = true;
+                    self.right_tab = RightTab::Info;
+                }
+                self.recompute_layout();
+                self.update_video_hwnd_bounds();
+                self.invalidate_all();
+            }
+            HitId::FsBtn => self.toggle_fullscreen(),
+            HitId::TabList => {
+                self.right_tab = RightTab::List;
+                self.recompute_layout();
+                self.invalidate_rect(self.layout.right_dock);
+            }
+            HitId::TabInfo => {
+                self.right_tab = RightTab::Info;
+                self.recompute_layout();
+                self.invalidate_rect(self.layout.right_dock);
+            }
+            HitId::CloseDock => {
+                self.show_right_dock = false;
+                self.recompute_layout();
+                self.update_video_hwnd_bounds();
+                self.invalidate_all();
+            }
+            HitId::ListAdd => self.add_files_dialog(),
+            HitId::ListClear => {
+                self.playlist.clear();
+                self.playlist_index = None;
+                self.list_scroll = 0;
+                self.recompute_layout();
+                self.invalidate_all();
+            }
+            HitId::ListAutoNext => {
+                self.auto_advance = !self.auto_advance;
+                self.invalidate_rect(self.layout.right_dock);
+            }
+            HitId::ListRow(idx) => {
+                if let Some(p) = self.playlist.get(idx).cloned() {
+                    self.playlist_index = Some(idx);
+                    self.play_path_only(p);
+                }
+            }
+            HitId::ListDel(idx) => {
+                if idx < self.playlist.len() {
+                    self.playlist.remove(idx);
+                    if let Some(cur) = self.playlist_index {
+                        if cur == idx {
+                            self.playlist_index = None;
+                        } else if cur > idx {
+                            self.playlist_index = Some(cur - 1);
+                        }
+                    }
+                    self.recompute_layout();
+                    self.invalidate_all();
+                }
+            }
+            HitId::Prev => self.play_prev(),
+            HitId::Next => self.play_next(),
+            HitId::FrameBack => {
+                if let Some(p) = self.player.as_mut() {
+                    p.frame_back_step();
+                }
+            }
+            HitId::FrameFwd => {
+                if let Some(p) = self.player.as_mut() {
+                    p.frame_step();
+                }
+            }
+            HitId::PlayPause => {
+                if let Some(p) = self.player.as_mut() {
+                    p.toggle_pause();
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            HitId::Mute => {
+                if let Some(p) = self.player.as_mut() {
+                    p.toggle_mute();
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            HitId::SpeedMenu => self.open_speed_menu(),
+            HitId::AudioMenu => self.open_audio_menu(),
+            HitId::SubMenu => self.open_sub_menu(),
+            HitId::TrimToggle => {
+                if self.state().is_loaded {
+                    self.show_trim = !self.show_trim;
+                    self.recompute_layout();
+                    self.update_video_hwnd_bounds();
+                    self.invalidate_all();
+                }
+            }
+            HitId::TrimIn => {
+                let dur = self.state().duration;
+                self.trim_start = self.state().time_pos.clamp(0.0, dur);
+                if self.trim_end <= self.trim_start + 0.05 {
+                    self.trim_end = dur;
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            HitId::TrimInJump => {
+                let t = self.trim_start;
+                if let Some(p) = self.player.as_mut() {
+                    p.seek_absolute(t);
+                }
+            }
+            HitId::TrimOut => {
+                let dur = self.state().duration;
+                self.trim_end = self.state().time_pos.clamp(0.0, dur);
+                if self.trim_start >= self.trim_end {
+                    self.trim_start = 0.0;
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            HitId::TrimOutJump => {
+                let t = self.trim_end;
+                if let Some(p) = self.player.as_mut() {
+                    p.seek_absolute(t);
+                }
+            }
+            HitId::TrimLoop => {
+                self.trim_loop_preview = !self.trim_loop_preview;
+                if self.trim_loop_preview {
+                    let s = self.trim_start;
+                    if let Some(p) = self.player.as_mut() {
+                        p.seek_absolute(s);
+                        p.set_pause(false);
+                    }
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            HitId::TrimReset => {
+                self.trim_start = 0.0;
+                self.trim_end = self.state().duration;
+                self.trim_loop_preview = false;
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            HitId::TrimModeMenu => self.open_trim_mode_menu(),
+            HitId::TrimSubCheck => {
+                self.trim_include_subs = !self.trim_include_subs;
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            HitId::TrimExport => self.trigger_trim_export(),
+            HitId::TrimStop => self.trimmer.cancel(),
+            HitId::TrimPlayOut => {
+                if let TrimStatus::Done { output_path, .. } = self.trimmer.current_status() {
+                    self.open_media_file(output_path, false);
+                }
+            }
+            HitId::TrimOpenFolder => {
+                if let TrimStatus::Done { output_path, .. } = self.trimmer.current_status() {
+                    reveal_in_explorer(&output_path);
+                }
+            }
+            HitId::TrimDismiss => {
+                self.trimmer.reset_status();
+                self.recompute_layout();
+                self.update_video_hwnd_bounds();
+                self.invalidate_all();
+            }
+            HitId::WelcomeOpen => self.open_file_dialog(),
+            HitId::WelcomeUrl => self.prompt_url_dialog(),
+            HitId::VideoArea => {
+                if let Some(p) = self.player.as_mut() {
+                    if p.state.is_loaded {
+                        p.toggle_pause();
+                        self.was_single_click_paused = true;
+                        self.invalidate_rect(self.layout.bottom_dock);
+                    }
+                }
+            }
+            HitId::Timeline | HitId::None => {}
+        }
+    }
+
+    fn on_lbutton_dblclk(&mut self, x: i32, y: i32) {
+        if self.layout.hit_test(x, y) == HitId::VideoArea && self.state().is_loaded {
+            if self.was_single_click_paused {
+                if let Some(p) = self.player.as_mut() {
+                    p.toggle_pause();
+                }
+                self.was_single_click_paused = false;
+            }
+            self.toggle_fullscreen();
+        }
+    }
+
+    fn on_mouse_move(&mut self, x: i32, y: i32) {
+        let moved = (x - self.mouse_pos.0).abs() > 1 || (y - self.mouse_pos.1).abs() > 1;
+        self.mouse_pos = (x, y);
+        if moved {
+            self.last_interaction = Instant::now();
+            if !self.chrome_visible {
+                self.chrome_visible = true;
+                self.recompute_layout();
+                self.update_video_hwnd_bounds();
+                self.invalidate_all();
+            }
+        }
+
+        if !self.mouse_in_window {
+            self.mouse_in_window = true;
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                TrackMouseEvent(&mut tme);
+            }
+        }
+
+        match self.drag_mode {
+            DragMode::Playhead => {
+                let t = self.x_to_time(x);
+                if let Some(p) = self.player.as_mut() {
+                    p.seek_absolute_fast(t);
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+                return;
+            }
+            DragMode::WorkAreaStart => {
+                let t = self.x_to_time(x);
+                self.trim_start = t.clamp(0.0, (self.trim_end - 0.05).max(0.0));
+                let s = self.trim_start;
+                if let Some(p) = self.player.as_mut() {
+                    p.seek_absolute_fast(s);
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+                return;
+            }
+            DragMode::WorkAreaEnd => {
+                let dur = self.state().duration;
+                let t = self.x_to_time(x);
+                self.trim_end = t.clamp((self.trim_start + 0.05).min(dur), dur);
+                let e = self.trim_end;
+                if let Some(p) = self.player.as_mut() {
+                    p.seek_absolute_fast(e);
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+                return;
+            }
+            DragMode::WorkAreaSlide {
+                grab_offset_ms,
+                span_ms,
+            } => {
+                let dur = self.state().duration;
+                let span = (span_ms as f64 / 1000.0).clamp(0.05, dur);
+                let t = self.x_to_time(x);
+                let ns = (t - grab_offset_ms as f64 / 1000.0).clamp(0.0, (dur - span).max(0.0));
+                self.trim_start = ns;
+                self.trim_end = (ns + span).min(dur);
+                if let Some(p) = self.player.as_mut() {
+                    p.seek_absolute_fast(ns);
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+                return;
+            }
+            DragMode::Volume => {
+                self.apply_volume_from_x(x);
+                return;
+            }
+            DragMode::None => {}
+        }
+
+        let new_hover = self.layout.hit_test(x, y);
+        if new_hover != self.hover_id || new_hover == HitId::Timeline {
+            self.hover_id = new_hover;
+            if self.layout.top_bar.contains(x, y) {
+                self.invalidate_rect(self.layout.top_bar);
+            } else if self.layout.bottom_dock.contains(x, y) {
+                self.invalidate_rect(self.layout.bottom_dock);
+            } else if self.layout.right_dock.contains(x, y) {
+                self.invalidate_rect(self.layout.right_dock);
+            } else if !self.state().is_loaded {
+                self.invalidate_rect(self.layout.video_rect);
+            } else {
+                self.invalidate_rect(self.layout.top_bar);
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+        }
+    }
+
+    fn on_lbutton_up(&mut self, x: i32) {
+        if self.drag_mode != DragMode::None {
+            let mode = self.drag_mode;
+            self.drag_mode = DragMode::None;
+            unsafe {
+                ReleaseCapture();
+            }
+            let target_time = match mode {
+                DragMode::Playhead => Some(self.x_to_time(x)),
+                DragMode::WorkAreaStart | DragMode::WorkAreaSlide { .. } => Some(self.trim_start),
+                DragMode::WorkAreaEnd => Some(self.trim_end),
+                _ => None,
+            };
+            if let (Some(t), Some(p)) = (target_time, self.player.as_mut()) {
+                p.seek_absolute(t);
+            }
+            self.invalidate_rect(self.layout.bottom_dock);
+        }
+    }
+
+    fn apply_volume_from_x(&mut self, x: i32) {
+        let vr = self.layout.vol_track;
+        let frac = ((x - (vr.x + 2)) as f64 / (vr.w - 4).max(1) as f64).clamp(0.0, 1.0);
+        let vol = (frac * 150.0).round();
+        if let Some(p) = self.player.as_mut() {
+            p.set_volume(vol);
+        }
+        self.invalidate_rect(self.layout.bottom_dock);
+    }
+
+    fn on_mouse_wheel(&mut self, delta: i16) {
+        if self.show_right_dock
+            && self.right_tab == RightTab::List
+            && self.layout.list_area.contains(self.mouse_pos.0, self.mouse_pos.1)
+        {
+            let row_h = self.s(22);
+            let max_scroll = ((self.playlist.len() as i32 * row_h) - self.layout.list_area.h).max(0);
+            self.list_scroll = (self.list_scroll - (delta as i32 / 120) * row_h * 2).clamp(0, max_scroll);
+            self.recompute_layout();
+            self.invalidate_rect(self.layout.right_dock);
+            return;
+        }
+
+        let step = if delta > 0 { 5.0 } else { -5.0 };
+        if let Some(p) = self.player.as_mut() {
+            let v = (p.state.volume + step).clamp(0.0, 150.0);
+            p.set_volume(v);
+            self.invalidate_rect(self.layout.bottom_dock);
+        }
+    }
+
+    fn on_key_down(&mut self, vk: u16) {
+        self.last_interaction = Instant::now();
+        let ctrl = unsafe { (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 };
+        let shift = unsafe { (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 };
+
+        if ctrl {
+            match vk {
+                0x4F => {
+                    self.open_file_dialog();
+                    return;
+                } // Ctrl+O
+                0x55 => {
+                    self.prompt_url_dialog();
+                    return;
+                } // Ctrl+U
+                0x54 => {
+                    self.toggle_always_on_top();
+                    return;
+                } // Ctrl+T
+                0x45 => {
+                    self.trigger_trim_export();
+                    return;
+                } // Ctrl+E
+                _ => {}
+            }
+        }
+
+        match vk {
+            VK_SPACE => {
+                if let Some(p) = self.player.as_mut() {
+                    p.toggle_pause();
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            VK_LEFT => {
+                if let Some(p) = self.player.as_mut() {
+                    if ctrl {
+                        p.frame_back_step();
+                    } else {
+                        p.seek_relative(if shift { -1.0 } else { -5.0 });
+                    }
+                }
+            }
+            VK_RIGHT => {
+                if let Some(p) = self.player.as_mut() {
+                    if ctrl {
+                        p.frame_step();
+                    } else {
+                        p.seek_relative(if shift { 1.0 } else { 5.0 });
+                    }
+                }
+            }
+            VK_OEM_COMMA | VK_PRIOR => {
+                if let Some(p) = self.player.as_mut() {
+                    p.frame_back_step();
+                }
+            }
+            VK_OEM_PERIOD | VK_NEXT => {
+                if let Some(p) = self.player.as_mut() {
+                    p.frame_step();
+                }
+            }
+            VK_UP => {
+                if let Some(p) = self.player.as_mut() {
+                    let v = (p.state.volume + 5.0).clamp(0.0, 150.0);
+                    p.set_volume(v);
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            VK_DOWN => {
+                if let Some(p) = self.player.as_mut() {
+                    let v = (p.state.volume - 5.0).clamp(0.0, 150.0);
+                    p.set_volume(v);
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            VK_HOME => {
+                let target = if shift { self.trim_start } else { 0.0 };
+                if let Some(p) = self.player.as_mut() {
+                    p.seek_absolute(target);
+                }
+            }
+            VK_END => {
+                let target = if shift {
+                    self.trim_end
+                } else {
+                    self.state().duration
+                };
+                if let Some(p) = self.player.as_mut() {
+                    p.seek_absolute(target);
+                }
+            }
+            0x4D => {
+                // M
+                if let Some(p) = self.player.as_mut() {
+                    p.toggle_mute();
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            0x46 | VK_F11 => self.toggle_fullscreen(), // F / F11
+            VK_ESCAPE => {
+                if self.fullscreen {
+                    self.toggle_fullscreen();
+                }
+            }
+            VK_F12 => self.take_screenshot(),
+            0x54 => {
+                // T
+                if self.state().is_loaded {
+                    self.show_trim = !self.show_trim;
+                    self.recompute_layout();
+                    self.update_video_hwnd_bounds();
+                    self.invalidate_all();
+                }
+            }
+            0x42 | 0x49 => {
+                // B / I
+                if self.state().is_loaded {
+                    self.show_trim = true;
+                    let dur = self.state().duration;
+                    self.trim_start = self.state().time_pos.clamp(0.0, dur);
+                    if self.trim_end <= self.trim_start + 0.05 {
+                        self.trim_end = dur;
+                    }
+                    self.recompute_layout();
+                    self.update_video_hwnd_bounds();
+                    self.invalidate_all();
+                }
+            }
+            0x4E | 0x4F => {
+                // N / O
+                if self.state().is_loaded {
+                    self.show_trim = true;
+                    let dur = self.state().duration;
+                    self.trim_end = self.state().time_pos.clamp(0.0, dur);
+                    if self.trim_start >= self.trim_end {
+                        self.trim_start = 0.0;
+                    }
+                    self.recompute_layout();
+                    self.update_video_hwnd_bounds();
+                    self.invalidate_all();
+                }
+            }
+            0x4C => {
+                // L
+                if self.state().is_loaded {
+                    self.trim_loop_preview = !self.trim_loop_preview;
+                    if self.trim_loop_preview {
+                        let s = self.trim_start;
+                        if let Some(p) = self.player.as_mut() {
+                            p.seek_absolute(s);
+                            p.set_pause(false);
+                        }
+                    }
+                    self.invalidate_rect(self.layout.bottom_dock);
+                }
+            }
+            0x50 => {
+                // P
+                if self.show_right_dock && self.right_tab == RightTab::List {
+                    self.show_right_dock = false;
+                } else {
+                    self.show_right_dock = true;
+                    self.right_tab = RightTab::List;
+                }
+                self.recompute_layout();
+                self.update_video_hwnd_bounds();
+                self.invalidate_all();
+            }
+            VK_TAB => {
+                if self.show_right_dock && self.right_tab == RightTab::Info {
+                    self.show_right_dock = false;
+                } else {
+                    self.show_right_dock = true;
+                    self.right_tab = RightTab::Info;
+                }
+                self.recompute_layout();
+                self.update_video_hwnd_bounds();
+                self.invalidate_all();
+            }
+            0x53 => {
+                // S
+                if let Some(p) = self.player.as_mut() {
+                    p.toggle_sub_visibility();
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            0x5A => {
+                // Z
+                if let Some(p) = self.player.as_mut() {
+                    let d = p.state.sub_delay - 0.1;
+                    p.set_sub_delay(d);
+                }
+            }
+            0x58 => {
+                // X
+                if let Some(p) = self.player.as_mut() {
+                    let d = p.state.sub_delay + 0.1;
+                    p.set_sub_delay(d);
+                }
+            }
+            0x52 => {
+                // R
+                if let Some(p) = self.player.as_mut() {
+                    p.rotate_video_cw();
+                }
+            }
+            VK_OEM_4 => {
+                // [
+                if let Some(p) = self.player.as_mut() {
+                    let sp = ((p.state.speed - 0.25) * 4.0).round() / 4.0;
+                    p.set_speed(sp.clamp(0.25, 4.0));
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            VK_OEM_6 => {
+                // ]
+                if let Some(p) = self.player.as_mut() {
+                    let sp = ((p.state.speed + 0.25) * 4.0).round() / 4.0;
+                    p.set_speed(sp.clamp(0.25, 4.0));
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            VK_BACK => {
+                if let Some(p) = self.player.as_mut() {
+                    p.set_speed(1.0);
+                }
+                self.invalidate_rect(self.layout.bottom_dock);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_drop_files(&mut self, hdrop: HDROP) {
+        let mut paths = Vec::new();
+        unsafe {
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
+                if len > 0 {
+                    let mut buf = vec![0u16; (len + 1) as usize];
+                    DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1);
+                    if let Some(s) = String::from_utf16(&buf[..len as usize]).ok() {
+                        paths.push(PathBuf::from(s));
+                    }
+                }
+            }
+            DragFinish(hdrop);
         }
 
         let mut media_paths = Vec::new();
@@ -545,2811 +3375,600 @@ impl HitamApp {
                 self.play_path_only(first);
             }
         }
-
         for sub in sub_paths {
-            if let Some(player) = self.player.as_mut() {
-                if player.state.is_loaded && player.add_external_sub(&sub).is_ok() {
+            if let Some(p) = self.player.as_mut() {
+                if p.state.is_loaded && p.add_external_sub(&sub).is_ok() {
                     self.show_toast("Subtitle dimuat");
                 }
             }
         }
     }
 
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.show_url_dialog {
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.show_url_dialog = false;
-            }
-            return;
-        }
-
-        let (
-            ctrl,
-            shift,
-            space,
-            left,
-            right,
-            up,
-            down,
-            comma,
-            period,
-            m,
-            f_key,
-            f11,
-            f12,
-            esc,
-            t_key,
-            i_key,
-            o_key,
-            b_key,
-            n_key,
-            e_key,
-            l_key,
-            p_key,
-            s_key,
-            z_key,
-            x_key,
-            r_key,
-            u_key,
-            tab,
-            open_bracket,
-            close_bracket,
-            backspace,
-            page_up,
-            page_down,
-            home,
-            end,
-        ) = ctx.input(|i| {
-            (
-                i.modifiers.ctrl || i.modifiers.command,
-                i.modifiers.shift,
-                i.key_pressed(Key::Space),
-                i.key_pressed(Key::ArrowLeft),
-                i.key_pressed(Key::ArrowRight),
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::Comma),
-                i.key_pressed(Key::Period),
-                i.key_pressed(Key::M),
-                i.key_pressed(Key::F),
-                i.key_pressed(Key::F11),
-                i.key_pressed(Key::F12),
-                i.key_pressed(Key::Escape),
-                i.key_pressed(Key::T),
-                i.key_pressed(Key::I),
-                i.key_pressed(Key::O),
-                i.key_pressed(Key::B),
-                i.key_pressed(Key::N),
-                i.key_pressed(Key::E),
-                i.key_pressed(Key::L),
-                i.key_pressed(Key::P),
-                i.key_pressed(Key::S),
-                i.key_pressed(Key::Z),
-                i.key_pressed(Key::X),
-                i.key_pressed(Key::R),
-                i.key_pressed(Key::U),
-                i.key_pressed(Key::Tab),
-                i.key_pressed(Key::OpenBracket),
-                i.key_pressed(Key::CloseBracket),
-                i.key_pressed(Key::Backspace),
-                i.key_pressed(Key::PageUp),
-                i.key_pressed(Key::PageDown),
-                i.key_pressed(Key::Home),
-                i.key_pressed(Key::End),
-            )
-        });
-
-        let any_key = space
-            || left
-            || right
-            || up
-            || down
-            || comma
-            || period
-            || m
-            || f_key
-            || f11
-            || f12
-            || esc
-            || t_key
-            || i_key
-            || o_key
-            || b_key
-            || n_key
-            || e_key
-            || l_key
-            || p_key
-            || s_key
-            || z_key
-            || x_key
-            || r_key
-            || u_key
-            || tab
-            || open_bracket
-            || close_bracket
-            || backspace
-            || page_up
-            || page_down
-            || home
-            || end;
-        if any_key {
-            self.last_interaction = Instant::now();
-        }
-
-        if ctrl && o_key {
-            self.open_file_dialog();
-            return;
-        }
-        if ctrl && u_key {
-            self.show_url_dialog = true;
-            return;
-        }
-        if ctrl && t_key {
-            self.toggle_always_on_top(ctx);
-            return;
-        }
-        if ctrl && e_key {
-            self.trigger_trim_export(ctx);
-            return;
-        }
-
-        if f_key || f11 {
-            self.toggle_fullscreen(ctx);
-        }
-        if esc {
-            if self.show_shortcuts_dialog {
-                self.show_shortcuts_dialog = false;
-            } else if self.fullscreen {
-                self.toggle_fullscreen(ctx);
-            }
-        }
-        if p_key {
-            if self.show_right_dock && self.right_dock_tab == RightDockTab::Project {
-                self.show_right_dock = false;
-            } else {
-                self.show_right_dock = true;
-                self.right_dock_tab = RightDockTab::Project;
-            }
-        }
-        if tab {
-            if self.show_right_dock && self.right_dock_tab == RightDockTab::Info {
-                self.show_right_dock = false;
-            } else {
-                self.show_right_dock = true;
-                self.right_dock_tab = RightDockTab::Info;
-            }
-        }
-        if t_key && !ctrl {
-            self.show_trim = !self.show_trim;
-        }
-        if f12 {
-            self.take_screenshot();
-        }
-
-        let mut toast_msg: Option<String> = None;
-        if let Some(player) = self.player.as_mut() {
-            if space && player.state.is_loaded {
-                player.toggle_pause();
-                toast_msg = Some(if player.state.paused { "Pause" } else { "Play" }.to_string());
-            }
-            if left && player.state.is_loaded {
-                if ctrl {
-                    player.frame_back_step();
-                } else {
-                    let step = if shift { 1.0 } else { 5.0 };
-                    player.seek_relative(-step);
-                    toast_msg = Some(format!("-{}s", step as i32));
-                }
-            }
-            if right && player.state.is_loaded {
-                if ctrl {
-                    player.frame_step();
-                } else {
-                    let step = if shift { 1.0 } else { 5.0 };
-                    player.seek_relative(step);
-                    toast_msg = Some(format!("+{}s", step as i32));
-                }
-            }
-            if (comma || page_up) && player.state.is_loaded {
-                player.frame_back_step();
-            }
-            if (period || page_down) && player.state.is_loaded {
-                player.frame_step();
-            }
-            if home && player.state.is_loaded {
-                player.seek_absolute(if shift { self.trim_start } else { 0.0 });
-            }
-            if end && player.state.is_loaded {
-                player.seek_absolute(if shift {
-                    self.trim_end
-                } else {
-                    player.state.duration
-                });
-            }
-            if up {
-                let v = (player.state.volume + 5.0).clamp(0.0, 150.0);
-                player.set_volume(v);
-                toast_msg = Some(format!("Vol {}%", v.round() as i32));
-            }
-            if down {
-                let v = (player.state.volume - 5.0).clamp(0.0, 150.0);
-                player.set_volume(v);
-                toast_msg = Some(format!("Vol {}%", v.round() as i32));
-            }
-            if m {
-                player.toggle_mute();
-                toast_msg = Some(if player.state.muted {
-                    "Muted".to_string()
-                } else {
-                    format!("Vol {}%", player.state.volume.round() as i32)
-                });
-            }
-            if open_bracket {
-                let sp = ((player.state.speed - 0.25) * 4.0).round() / 4.0;
-                player.set_speed(sp.clamp(0.25, 4.0));
-                toast_msg = Some(format!("{:.2}x", player.state.speed));
-            }
-            if close_bracket {
-                let sp = ((player.state.speed + 0.25) * 4.0).round() / 4.0;
-                player.set_speed(sp.clamp(0.25, 4.0));
-                toast_msg = Some(format!("{:.2}x", player.state.speed));
-            }
-            if backspace {
-                player.set_speed(1.0);
-                toast_msg = Some("1.00x".to_string());
-            }
-            if s_key && player.state.is_loaded {
-                player.toggle_sub_visibility();
-                toast_msg = Some(if player.state.sub_visible {
-                    "Sub ON".to_string()
-                } else {
-                    "Sub OFF".to_string()
-                });
-            }
-            if z_key && player.state.is_loaded {
-                player.set_sub_delay(player.state.sub_delay - 0.1);
-                toast_msg = Some(format!("Sub {:+.1}s", player.state.sub_delay));
-            }
-            if x_key && player.state.is_loaded {
-                player.set_sub_delay(player.state.sub_delay + 0.1);
-                toast_msg = Some(format!("Sub {:+.1}s", player.state.sub_delay));
-            }
-            if r_key && player.state.is_loaded {
-                player.rotate_video_cw();
-                toast_msg = Some(format!("{}°", player.state.video_rotate));
-            }
-            if (b_key || i_key) && !ctrl && player.state.is_loaded {
-                self.show_trim = true;
-                let dur = player.state.duration;
-                self.trim_start = player.state.time_pos.clamp(0.0, dur);
-                if self.trim_end <= self.trim_start + 0.05 {
-                    self.trim_end = dur;
-                }
-                toast_msg = Some(format!("In {}", format_time_short_ms(self.trim_start)));
-            }
-            if (n_key || o_key) && !ctrl && player.state.is_loaded {
-                self.show_trim = true;
-                let dur = player.state.duration;
-                self.trim_end = player.state.time_pos.clamp(0.0, dur);
-                if self.trim_start >= self.trim_end {
-                    self.trim_start = 0.0;
-                }
-                toast_msg = Some(format!("Out {}", format_time_short_ms(self.trim_end)));
-            }
-            if l_key && player.state.is_loaded {
-                self.trim_loop_preview = !self.trim_loop_preview;
-                if self.trim_loop_preview {
-                    player.seek_absolute(self.trim_start);
-                    player.set_pause(false);
-                }
-                toast_msg = Some(if self.trim_loop_preview {
-                    "Loop ON".to_string()
-                } else {
-                    "Loop OFF".to_string()
-                });
-            }
-        }
-
-        if let Some(msg) = toast_msg {
-            self.show_toast(msg);
-        }
-    }
-
-    // ========================================================================
-    // 1. SINGLE Ultra-Slim CS6 Top Bar (28px total — zero stacked clutter!)
-    // ========================================================================
-    fn draw_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let state = self
-            .player
-            .as_ref()
-            .map(|p| p.state.clone())
-            .unwrap_or_default();
-
-        let resp = egui::Panel::top("cs6_top_bar")
-            .exact_size(28.0)
-            .show_separator_line(false)
-            .frame(
-                Frame::NONE
-                    .fill(CS6_BAR)
-                    .inner_margin(Margin::symmetric(8, 3)),
-            )
-            .show(ui, |ui| {
-                let r = ui.max_rect();
-                ui.painter()
-                    .hline(r.x_range(), r.bottom(), Stroke::new(1.0, CS6_GUTTER));
-
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-
-                    // Classic AE purple mini badge
-                    let (badge_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(18.0, 17.0), Sense::hover());
-                    ui.painter().rect_filled(
-                        badge_rect,
-                        CornerRadius::same(2),
-                        Color32::from_rgb(34, 28, 54),
-                    );
-                    ui.painter().rect_stroke(
-                        badge_rect,
-                        CornerRadius::same(2),
-                        Stroke::new(1.0, AE_PURPLE),
-                        StrokeKind::Inside,
-                    );
-                    ui.painter().text(
-                        badge_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "Ht",
-                        FontId::proportional(9.5),
-                        AE_PURPLE,
-                    );
-
-                    // Clean flat CS6 menus (no boxes around menu words)
-                    ui.scope(|ui| {
-                        ui.visuals_mut().button_frame = false;
-
-                        ui.menu_button(RichText::new("File").size(11.5).color(CS6_TEXT), |ui| {
-                            if ui.button("Buka File...   Ctrl+O").clicked() {
-                                self.open_file_dialog();
-                                ui.close();
-                            }
-                            if ui.button("Buka URL...   Ctrl+U").clicked() {
-                                self.show_url_dialog = true;
-                                ui.close();
-                            }
-                            ui.separator();
-                            ui.add_enabled_ui(state.is_loaded, |ui| {
-                                if ui.button("Muat Subtitle...").clicked() {
-                                    self.open_external_subtitle_dialog();
-                                    ui.close();
-                                }
-                                if ui.button("Simpan Trim...   Ctrl+E").clicked() {
-                                    self.trigger_trim_export(ctx);
-                                    ui.close();
-                                }
-                                if ui.button("Snapshot PNG   F12").clicked() {
-                                    self.take_screenshot();
-                                    ui.close();
-                                }
-                            });
-                            if let Some(ref src) = state.source_path {
-                                ui.separator();
-                                if ui.button("Buka Folder File").clicked() {
-                                    reveal_in_explorer(src);
-                                    ui.close();
-                                }
-                            }
-                            ui.separator();
-                            if ui.button("Keluar").clicked() {
-                                ctx.send_viewport_cmd(ViewportCommand::Close);
-                            }
-                        });
-
-                        ui.menu_button(RichText::new("Video").size(11.5).color(CS6_TEXT), |ui| {
-                            ui.add_enabled_ui(state.is_loaded, |ui| {
-                                if ui
-                                    .button(format!("Putar 90° ({}°)   R", state.video_rotate))
-                                    .clicked()
-                                {
-                                    if let Some(p) = self.player.as_mut() {
-                                        p.rotate_video_cw();
-                                    }
-                                    ui.close();
-                                }
-                                if ui
-                                    .button(if state.hwdec_enabled {
-                                        "HW Decode: ON"
-                                    } else {
-                                        "HW Decode: OFF"
-                                    })
-                                    .clicked()
-                                {
-                                    if let Some(p) = self.player.as_mut() {
-                                        p.toggle_hwdec();
-                                    }
-                                    ui.close();
-                                }
-                            });
-                            ui.separator();
-                            if ui
-                                .button(if self.cinema_autohide_in_window {
-                                    "Auto-Hide Panel: ON"
-                                } else {
-                                    "Auto-Hide Panel: OFF"
-                                })
-                                .clicked()
-                            {
-                                self.cinema_autohide_in_window = !self.cinema_autohide_in_window;
-                                ui.close();
-                            }
-                            if ui
-                                .button(if self.always_on_top {
-                                    "Always on Top: ON   Ctrl+T"
-                                } else {
-                                    "Always on Top: OFF   Ctrl+T"
-                                })
-                                .clicked()
-                            {
-                                self.toggle_always_on_top(ctx);
-                                ui.close();
-                            }
-                        });
-
-                        ui.menu_button(RichText::new("Help").size(11.5).color(CS6_TEXT), |ui| {
-                            if ui.button("Pintasan Keyboard").clicked() {
-                                self.show_shortcuts_dialog = true;
-                                ui.close();
-                            }
-                            ui.separator();
-                            let busy = self.updater.is_busy();
-                            ui.add_enabled_ui(!busy, |ui| {
-                                if ui
-                                    .button(format!("Cek Update (v{})", CURRENT_VERSION))
-                                    .clicked()
-                                {
-                                    self.trigger_manual_update_check(ctx);
-                                    ui.close();
-                                }
-                            });
-                            if ui.button("GitHub").clicked() {
-                                open_url_in_browser(&releases_page_url());
-                                ui.close();
-                            }
-                        });
-                    });
-
-                    cs6_vsep(ui);
-
-                    // Clean, concise spec readout (no ugly raw ffmpeg codec strings!)
-                    if state.is_loaded {
-                        let info = &state.media_info;
-                        let mut parts = Vec::new();
-                        if info.width > 0 && info.height > 0 {
-                            parts.push(format!("{}x{}", info.width, info.height));
-                        }
-                        if info.fps > 1.0 {
-                            parts.push(format!("{:.0}fps", info.fps));
-                        }
-                        let codec = short_codec_name(&info.video_codec);
-                        if !codec.is_empty() {
-                            parts.push(codec);
-                        }
-                        let bps = info.overall_bitrate_bps(state.duration);
-                        if bps > 10_000.0 {
-                            parts.push(format_bitrate(bps));
-                        }
-                        if !parts.is_empty() {
-                            ui.label(
-                                RichText::new(parts.join("  |  "))
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(CS6_TEXT_DIM),
-                            );
-                        }
-                    }
-
-                    // Far right: compact CS6 panel buttons + update badge (only when available)
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-
-                        if cs6_icon_btn(ui, VecIcon::Fullscreen, self.fullscreen, AE_BLUE)
-                            .on_hover_text("Fullscreen (F)")
-                            .clicked()
-                        {
-                            self.toggle_fullscreen(ctx);
-                        }
-
-                        let info_active =
-                            self.show_right_dock && self.right_dock_tab == RightDockTab::Info;
-                        if cs6_btn(ui, "Info", info_active, AE_GOLD)
-                            .on_hover_text("Detail Media (Tab)")
-                            .clicked()
-                        {
-                            if info_active {
-                                self.show_right_dock = false;
-                            } else {
-                                self.show_right_dock = true;
-                                self.right_dock_tab = RightDockTab::Info;
-                            }
-                        }
-
-                        let proj_active =
-                            self.show_right_dock && self.right_dock_tab == RightDockTab::Project;
-                        let list_lbl = if self.playlist.len() > 1 {
-                            format!("List ({})", self.playlist.len())
-                        } else {
-                            "List".to_string()
-                        };
-                        if cs6_btn(ui, &list_lbl, proj_active, AE_GOLD)
-                            .on_hover_text("Playlist (P)")
-                            .clicked()
-                        {
-                            if proj_active {
-                                self.show_right_dock = false;
-                            } else {
-                                self.show_right_dock = true;
-                                self.right_dock_tab = RightDockTab::Project;
-                            }
-                        }
-
-                        match self.updater.current_state() {
-                            UpdateState::UpdateAvailable(rel) => {
-                                if cs6_btn(ui, &format!("Update v{}", rel.version), true, AE_GREEN)
-                                    .clicked()
-                                {
-                                    self.show_update_dialog = true;
-                                }
-                            }
-                            UpdateState::Downloading {
-                                downloaded, total, ..
-                            } => {
-                                let pct = if total > 0 {
-                                    (downloaded as f64 / total as f64 * 100.0) as u32
-                                } else {
-                                    0
-                                };
-                                if cs6_btn(ui, &format!("{}%", pct), true, AE_GOLD).clicked() {
-                                    self.show_update_dialog = true;
-                                }
-                            }
-                            UpdateState::ReadyToInstall { .. } => {
-                                if cs6_btn(ui, "Pasang Update", true, AE_GREEN).clicked() {
-                                    self.show_update_dialog = true;
-                                }
-                            }
-                            _ => {}
-                        }
-                    });
-                });
-            });
-
-        if resp.response.hovered() {
-            self.controls_hovered = true;
-        }
-    }
-
-    // ========================================================================
-    // 2. Right Dock Panel: [ List | Info ] (Only visible when toggled on!)
-    // ========================================================================
-    fn draw_right_dock(&mut self, ui: &mut egui::Ui) {
-        let mut clicked_idx: Option<usize> = None;
-        let mut remove_idx: Option<usize> = None;
-        let mut add_more = false;
-        let mut clear_all = false;
-
-        let panel_resp = egui::Panel::right("cs6_right_dock")
-            .resizable(true)
-            .default_size(255.0)
-            .min_size(190.0)
-            .max_size(400.0)
-            .show_separator_line(false)
-            .frame(
-                Frame::NONE
-                    .fill(CS6_PANEL)
-                    .stroke(Stroke::new(1.0, CS6_GUTTER)),
-            )
-            .show(ui, |ui| {
-                // Tab header
-                Frame::NONE
-                    .fill(CS6_BAR)
-                    .inner_margin(Margin::symmetric(4, 0))
-                    .show(ui, |ui| {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(ui.available_width(), 24.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                if cs6_dock_tab(
-                                    ui,
-                                    &format!("List ({})", self.playlist.len()),
-                                    self.right_dock_tab == RightDockTab::Project,
-                                )
-                                .clicked()
-                                {
-                                    self.right_dock_tab = RightDockTab::Project;
-                                }
-                                if cs6_dock_tab(
-                                    ui,
-                                    "Info",
-                                    self.right_dock_tab == RightDockTab::Info,
-                                )
-                                .clicked()
-                                {
-                                    self.right_dock_tab = RightDockTab::Info;
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("x").size(11.0).color(CS6_TEXT_DIM),
-                                            )
-                                            .frame(false),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.show_right_dock = false;
-                                    }
-                                });
-                            },
-                        );
-                    });
-
-                Frame::NONE
-                    .fill(CS6_PANEL)
-                    .inner_margin(Margin::same(6))
-                    .show(ui, |ui| match self.right_dock_tab {
-                        RightDockTab::Project => {
-                            ui.horizontal(|ui| {
-                                if cs6_btn(ui, "+ File", false, AE_BLUE).clicked() {
-                                    add_more = true;
-                                }
-                                if cs6_btn(ui, "Clear", false, AE_RED).clicked() {
-                                    clear_all = true;
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.checkbox(&mut self.auto_advance, "Auto Next");
-                                });
-                            });
-                            ui.add_space(4.0);
-
-                            Frame::NONE
-                                .fill(CS6_WELL)
-                                .stroke(Stroke::new(1.0, CS6_BEVEL_LO))
-                                .show(ui, |ui| {
-                                    if self.playlist.is_empty() {
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(ui.available_width(), 90.0),
-                                            Layout::centered_and_justified(
-                                                egui::Direction::TopDown,
-                                            ),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new("Kosong")
-                                                        .size(11.0)
-                                                        .color(CS6_TEXT_DIM),
-                                                );
-                                            },
-                                        );
-                                    } else {
-                                        egui::ScrollArea::vertical()
-                                            .auto_shrink([false, false])
-                                            .show(ui, |ui| {
-                                                ui.spacing_mut().item_spacing.y = 0.0;
-                                                for (idx, path) in self.playlist.iter().enumerate()
-                                                {
-                                                    let is_active =
-                                                        self.playlist_index == Some(idx);
-                                                    let name = path
-                                                        .file_name()
-                                                        .map(|n| n.to_string_lossy().into_owned())
-                                                        .unwrap_or_else(|| {
-                                                            path.display().to_string()
-                                                        });
-                                                    let row_bg = if is_active {
-                                                        Color32::from_rgb(50, 74, 96)
-                                                    } else if idx % 2 == 0 {
-                                                        CS6_WELL
-                                                    } else {
-                                                        CS6_PANEL_ALT
-                                                    };
-
-                                                    Frame::NONE
-                                                        .fill(row_bg)
-                                                        .inner_margin(Margin::symmetric(6, 3))
-                                                        .show(ui, |ui| {
-                                                            ui.horizontal(|ui| {
-                                                                let label = format!(
-                                                                    "{:>2}. {}",
-                                                                    idx + 1,
-                                                                    truncate_text(&name, 24)
-                                                                );
-                                                                if ui
-                                                                    .add(
-                                                                        egui::Button::new(
-                                                                            RichText::new(label)
-                                                                                .size(11.0)
-                                                                                .color(if is_active {
-                                                                                    CS6_TEXT_BRIGHT
-                                                                                } else {
-                                                                                    CS6_TEXT
-                                                                                }),
-                                                                        )
-                                                                        .frame(false),
-                                                                    )
-                                                                    .on_hover_text(&name)
-                                                                    .clicked()
-                                                                {
-                                                                    clicked_idx = Some(idx);
-                                                                }
-                                                                ui.with_layout(
-                                                                    Layout::right_to_left(
-                                                                        Align::Center,
-                                                                    ),
-                                                                    |ui| {
-                                                                        if ui
-                                                                            .add(
-                                                                                egui::Button::new(
-                                                                                    RichText::new(
-                                                                                        "x",
-                                                                                    )
-                                                                                    .size(10.0)
-                                                                                    .color(
-                                                                                        CS6_TEXT_DIM,
-                                                                                    ),
-                                                                                )
-                                                                                .frame(false),
-                                                                            )
-                                                                            .clicked()
-                                                                        {
-                                                                            remove_idx = Some(idx);
-                                                                        }
-                                                                    },
-                                                                );
-                                                            });
-                                                        });
-                                                }
-                                            });
-                                    }
-                                });
-                        }
-                        RightDockTab::Info => {
-                            if let Some(player) = self.player.as_ref() {
-                                let st = &player.state;
-                                let info = &st.media_info;
-                                egui::ScrollArea::vertical()
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        cs6_info_row(ui, "File", &truncate_text(&st.title, 24));
-                                        cs6_info_row(ui, "Resolusi", &info.resolution_label());
-                                        cs6_info_row(ui, "FPS", &format!("{:.2}", info.fps));
-                                        cs6_info_row(
-                                            ui,
-                                            "Video",
-                                            &short_codec_name(&info.video_codec),
-                                        );
-                                        cs6_info_row(
-                                            ui,
-                                            "Bitrate",
-                                            &format_bitrate(info.overall_bitrate_bps(st.duration)),
-                                        );
-                                        cs6_info_row(ui, "HW Decode", &info.hwdec_current);
-                                        cs6_info_row(
-                                            ui,
-                                            "Audio",
-                                            &format!(
-                                                "{} {}ch",
-                                                short_codec_name(&info.audio_codec),
-                                                info.audio_channels
-                                            ),
-                                        );
-                                        cs6_info_row(
-                                            ui,
-                                            "Ukuran",
-                                            &format_bytes(info.file_size.max(0) as u64),
-                                        );
-                                        cs6_info_row(ui, "Versi", &format!("v{}", CURRENT_VERSION));
-                                    });
-                            }
-                        }
-                    });
-            });
-
-        if panel_resp.response.hovered() {
-            self.controls_hovered = true;
-        }
-        if add_more {
-            self.add_files_to_playlist_dialog();
-        }
-        if clear_all {
-            self.playlist.clear();
-            self.playlist_index = None;
-        }
-        if let Some(idx) = remove_idx {
-            if idx < self.playlist.len() {
-                self.playlist.remove(idx);
-                if let Some(cur) = self.playlist_index {
-                    if cur == idx {
-                        self.playlist_index = None;
-                    } else if cur > idx {
-                        self.playlist_index = Some(cur - 1);
-                    }
-                }
-            }
-        }
-        if let Some(idx) = clicked_idx {
-            if let Some(path) = self.playlist.get(idx).cloned() {
-                self.playlist_index = Some(idx);
-                self.play_path_only(path);
-            }
-        }
-    }
-
-    // ========================================================================
-    // 3. Minimalist CS6 Bottom Timeline Dock (~76px normal, +34px when Trim ON)
-    // ========================================================================
-    fn draw_bottom_dock(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let state = self
-            .player
-            .as_ref()
-            .map(|p| p.state.clone())
-            .unwrap_or_default();
-
-        let has_trim_status = !matches!(self.trimmer.current_status(), TrimStatus::Idle);
-        let bottom_h = if !self.show_trim {
-            76.0
-        } else if has_trim_status {
-            158.0
-        } else {
-            128.0
-        };
-
-        let panel_resp = egui::Panel::bottom("cs6_bottom_dock")
-            .exact_size(bottom_h)
-            .show_separator_line(false)
-            .frame(
-                Frame::NONE
-                    .fill(CS6_PANEL)
-                    .inner_margin(Margin::symmetric(10, 6)),
-            )
-            .show(ui, |ui| {
-                // Crisp 1px CS6 dock top seam + subtle bevel catch-light
-                let r = ui.max_rect();
-                ui.painter()
-                    .hline(r.x_range(), r.top(), Stroke::new(1.0, CS6_GUTTER));
-                ui.painter().hline(
-                    r.x_range(),
-                    r.top() + 1.0,
-                    Stroke::new(1.0, CS6_LINE_SUBTLE),
-                );
-
-                // Row 1: Clean AE CS6 Timeline (Ruler + Work Area + Steel-Blue Track + CTI)
-                self.draw_cs6_timeline(ui, &state);
-                ui.add_space(6.0);
-
-                // Row 2: Single Clean Transport + Timecode + Volume + Track + Trim Toggle Bar
-                self.draw_transport_bar(ui, &state);
-
-                // Row 3 (ONLY when Trim is active): Compact 1-line Lossless Trim Strip
-                if self.show_trim {
-                    ui.add_space(6.0);
-                    self.draw_compact_trim_strip(ui, ctx, &state);
-                }
-            });
-
-        if panel_resp.response.hovered() {
-            self.controls_hovered = true;
-        }
-    }
-
-    fn draw_cs6_timeline(&mut self, ui: &mut egui::Ui, state: &crate::player::PlayerState) {
-        // Compact 40px normally (Ruler + Track), 52px when Trim is ON (Ruler + Work Area + Track)
-        let total_h = if self.show_trim { 50.0 } else { 36.0 };
-        let avail_w = ui.available_width().max(120.0);
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(avail_w, total_h), Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
-
-        // Sunken CS6 timeline well
-        painter.rect_filled(rect, CornerRadius::same(2), CS6_WELL);
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(2),
-            Stroke::new(1.0, CS6_BEVEL_LO),
-            StrokeKind::Inside,
-        );
-
-        let pad_x = 9.0;
-        let inner_left = rect.left() + pad_x;
-        let inner_right = rect.right() - pad_x;
-        let inner_w = (inner_right - inner_left).max(1.0);
-
-        let ruler_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + 1.0, rect.top() + 1.0),
-            Pos2::new(rect.right() - 1.0, rect.top() + 18.0),
-        );
-        let workarea_rect = if self.show_trim {
-            Some(Rect::from_min_max(
-                Pos2::new(rect.left() + 1.0, ruler_rect.bottom()),
-                Pos2::new(rect.right() - 1.0, ruler_rect.bottom() + 14.0),
-            ))
-        } else {
-            None
-        };
-        let track_top = workarea_rect
-            .map(|w| w.bottom() + 1.0)
-            .unwrap_or(ruler_rect.bottom() + 1.0);
-        let track_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + 1.0, track_top),
-            Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0),
-        );
-
-        // Ruler bar
-        painter.rect_filled(ruler_rect, CornerRadius::ZERO, Color32::from_rgb(36, 36, 36));
-        painter.hline(
-            ruler_rect.x_range(),
-            ruler_rect.bottom(),
-            Stroke::new(1.0, CS6_GUTTER),
-        );
-
-        if let Some(wa) = workarea_rect {
-            painter.rect_filled(wa, CornerRadius::ZERO, Color32::from_rgb(24, 24, 24));
-            painter.hline(wa.x_range(), wa.bottom(), Stroke::new(1.0, CS6_GUTTER));
-        }
-
-        let duration = state.duration;
-        if !state.is_loaded || duration <= 0.0 {
-            return;
-        }
-
-        let time_to_x = |t: f64| -> f32 {
-            let frac = (t / duration).clamp(0.0, 1.0) as f32;
-            inner_left + frac * inner_w
-        };
-        let x_to_time = |x: f32| -> f64 {
-            let frac = ((x - inner_left) / inner_w).clamp(0.0, 1.0);
-            frac as f64 * duration
-        };
-
-        // 1. Clean Time Ruler ticks & timestamps
-        let major_step = choose_ruler_step(duration, inner_w);
-        let minor_subdivisions = 5;
-        let minor_step = major_step / minor_subdivisions as f64;
-        let mut t = 0.0;
-        let mut tick_idx: u64 = 0;
-        while t <= duration + minor_step * 0.25 {
-            let x = time_to_x(t.min(duration));
-            let is_major = tick_idx % (minor_subdivisions as u64) == 0;
-            if is_major {
-                painter.vline(
-                    x,
-                    (ruler_rect.bottom() - 6.0)..=ruler_rect.bottom(),
-                    Stroke::new(1.0, Color32::from_rgb(122, 122, 122)),
-                );
-                if x < inner_right - 34.0 {
-                    painter.text(
-                        Pos2::new(x + 3.0, ruler_rect.top() + 2.0),
-                        Align2::LEFT_TOP,
-                        format_time_compact(t),
-                        FontId::monospace(9.0),
-                        CS6_TEXT_DIM,
-                    );
-                }
-            } else {
-                painter.vline(
-                    x,
-                    (ruler_rect.bottom() - 3.0)..=ruler_rect.bottom(),
-                    Stroke::new(1.0, Color32::from_rgb(72, 72, 72)),
-                );
-            }
-            t += minor_step;
-            tick_idx += 1;
-            if tick_idx > 2000 {
-                break;
-            }
-        }
-
-        let wa_start_x = time_to_x(self.trim_start);
-        let wa_end_x = time_to_x(self.trim_end).max(wa_start_x + 4.0);
-        let cti_x = time_to_x(state.time_pos);
-
-        // 2. Clean Steel-Blue CS6 Footage Bar (zero cluttered text inside!)
-        let clip_bar = Rect::from_min_max(
-            Pos2::new(inner_left, track_rect.top() + 3.0),
-            Pos2::new(inner_right, track_rect.bottom() - 3.0),
-        );
-        if self.show_trim {
-            // Dimmed outside Work Area, steel-blue inside
-            painter.rect_filled(clip_bar, CornerRadius::same(1), AE_FOOTAGE_DIM);
-            let active_clip = Rect::from_min_max(
-                Pos2::new(wa_start_x.max(clip_bar.left()), clip_bar.top()),
-                Pos2::new(wa_end_x.min(clip_bar.right()), clip_bar.bottom()),
-            );
-            if active_clip.width() > 1.0 {
-                painter.rect_filled(active_clip, CornerRadius::same(1), AE_FOOTAGE_BAR);
-                painter.hline(
-                    active_clip.x_range(),
-                    active_clip.top() + 1.0,
-                    Stroke::new(1.0, AE_FOOTAGE_HI),
-                );
-            }
-        } else {
-            // Clean base track + classic AE blue played fill
-            painter.rect_filled(clip_bar, CornerRadius::same(1), Color32::from_rgb(44, 52, 60));
-            let played = Rect::from_min_max(
-                clip_bar.min,
-                Pos2::new(cti_x.clamp(clip_bar.left(), clip_bar.right()), clip_bar.max.y),
-            );
-            if played.width() > 1.0 {
-                painter.rect_filled(played, CornerRadius::same(1), AE_FOOTAGE_BAR);
-                painter.hline(
-                    played.x_range(),
-                    played.top() + 1.0,
-                    Stroke::new(1.0, AE_FOOTAGE_HI),
-                );
-            }
-        }
-        painter.rect_stroke(
-            clip_bar,
-            CornerRadius::same(1),
-            Stroke::new(1.0, CS6_BEVEL_LO),
-            StrokeKind::Inside,
-        );
-
-        // 3. Work Area Bracket Bar (only when Trim is active)
-        if let Some(wa) = workarea_rect {
-            let wa_bar = Rect::from_min_max(
-                Pos2::new(wa_start_x, wa.top() + 2.0),
-                Pos2::new(wa_end_x, wa.bottom() - 2.0),
-            );
-            painter.rect_filled(wa_bar, CornerRadius::same(1), AE_WORKAREA_BAR);
-            painter.rect_stroke(
-                wa_bar,
-                CornerRadius::same(1),
-                Stroke::new(1.0, CS6_BEVEL_LO),
-                StrokeKind::Inside,
-            );
-            let in_h = Rect::from_min_max(
-                Pos2::new(wa_start_x - 3.0, wa.top() + 1.0),
-                Pos2::new(wa_start_x + 5.0, wa.bottom() - 1.0),
-            );
-            let out_h = Rect::from_min_max(
-                Pos2::new(wa_end_x - 5.0, wa.top() + 1.0),
-                Pos2::new(wa_end_x + 3.0, wa.bottom() - 1.0),
-            );
-            for h in [in_h, out_h] {
-                painter.rect_filled(h, CornerRadius::same(1), AE_GOLD);
-                painter.rect_stroke(
-                    h,
-                    CornerRadius::same(1),
-                    Stroke::new(1.0, CS6_BEVEL_LO),
-                    StrokeKind::Inside,
-                );
-            }
-        }
-
-        // 4. Pointer Interaction
-        if let Some(pos) = response.hover_pos() {
-            let in_wa_y = workarea_rect
-                .is_some_and(|w| pos.y >= w.top() - 2.0 && pos.y <= w.bottom() + 2.0);
-            if in_wa_y && ((pos.x - wa_start_x).abs() <= 9.0 || (pos.x - wa_end_x).abs() <= 9.0) {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-            } else if in_wa_y && pos.x > wa_start_x + 9.0 && pos.x < wa_end_x - 9.0 {
-                ui.ctx().set_cursor_icon(CursorIcon::Grab);
-            } else {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-
-            let hover_t = x_to_time(pos.x);
-            let tip = if self.show_trim {
-                format_time_short_ms(hover_t)
-            } else {
-                format_time_compact(hover_t)
-            };
-            let galley = painter.layout_no_wrap(tip, FontId::monospace(9.5), CS6_TEXT_BRIGHT);
-            let pill_center = Pos2::new(
-                pos.x.clamp(rect.left() + 34.0, rect.right() - 34.0),
-                ruler_rect.center().y,
-            );
-            let pill = Rect::from_center_size(pill_center, galley.size() + Vec2::new(8.0, 3.0));
-            painter.rect_filled(pill, CornerRadius::same(2), Color32::from_rgb(18, 18, 18));
-            painter.rect_stroke(
-                pill,
-                CornerRadius::same(2),
-                Stroke::new(1.0, AE_BLUE),
-                StrokeKind::Inside,
-            );
-            painter.galley(pill.center() - galley.size() * 0.5, galley, CS6_TEXT_BRIGHT);
-        }
-
-        if response.drag_started() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                let in_wa_y = workarea_rect
-                    .is_some_and(|w| pos.y >= w.top() - 3.0 && pos.y <= w.bottom() + 3.0);
-                if in_wa_y && (pos.x - wa_start_x).abs() <= 10.0 {
-                    self.timeline_drag = TimelineDrag::WorkAreaStart;
-                } else if in_wa_y && (pos.x - wa_end_x).abs() <= 10.0 {
-                    self.timeline_drag = TimelineDrag::WorkAreaEnd;
-                } else if in_wa_y && pos.x > wa_start_x + 10.0 && pos.x < wa_end_x - 10.0 {
-                    let grab_t = x_to_time(pos.x);
-                    self.timeline_drag = TimelineDrag::WorkAreaSlide {
-                        grab_offset_ms: ((grab_t - self.trim_start) * 1000.0) as i64,
-                        span_ms: ((self.trim_end - self.trim_start) * 1000.0) as i64,
-                    };
-                } else {
-                    self.timeline_drag = TimelineDrag::Playhead;
-                }
-            }
-        }
-
-        if response.dragged() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                let t = x_to_time(pos.x);
-                match self.timeline_drag {
-                    TimelineDrag::WorkAreaStart => {
-                        self.trim_start = t.clamp(0.0, (self.trim_end - 0.05).max(0.0));
-                        if let Some(p) = self.player.as_mut() {
-                            p.seek_absolute_fast(self.trim_start);
-                        }
-                    }
-                    TimelineDrag::WorkAreaEnd => {
-                        self.trim_end = t.clamp((self.trim_start + 0.05).min(duration), duration);
-                        if let Some(p) = self.player.as_mut() {
-                            p.seek_absolute_fast(self.trim_end);
-                        }
-                    }
-                    TimelineDrag::WorkAreaSlide {
-                        grab_offset_ms,
-                        span_ms,
-                    } => {
-                        let span = (span_ms as f64 / 1000.0).clamp(0.05, duration);
-                        let new_start = (t - (grab_offset_ms as f64 / 1000.0))
-                            .clamp(0.0, (duration - span).max(0.0));
-                        self.trim_start = new_start;
-                        self.trim_end = (new_start + span).min(duration);
-                        if let Some(p) = self.player.as_mut() {
-                            p.seek_absolute_fast(self.trim_start);
-                        }
-                    }
-                    TimelineDrag::Playhead | TimelineDrag::None => {
-                        if let Some(p) = self.player.as_mut() {
-                            p.seek_absolute_fast(t);
-                        }
-                    }
-                }
-            }
-        }
-
-        if response.drag_stopped() {
-            if let Some(p) = self.player.as_mut() {
-                match self.timeline_drag {
-                    TimelineDrag::WorkAreaStart | TimelineDrag::WorkAreaSlide { .. } => {
-                        p.seek_absolute(self.trim_start)
-                    }
-                    TimelineDrag::WorkAreaEnd => p.seek_absolute(self.trim_end),
-                    TimelineDrag::Playhead => {
-                        if let Some(pos) = response.interact_pointer_pos() {
-                            p.seek_absolute(x_to_time(pos.x));
-                        }
-                    }
-                    TimelineDrag::None => {}
-                }
-            }
-            self.timeline_drag = TimelineDrag::None;
-        } else if response.clicked() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                if let Some(p) = self.player.as_mut() {
-                    p.seek_absolute(x_to_time(pos.x));
-                }
-            }
-        }
-
-        // 5. Classic AE CS6 CTI (Blue Shield + Crisp Vertical Red Hairline)
-        painter.vline(
-            cti_x,
-            (ruler_rect.top() + 8.0)..=rect.bottom(),
-            Stroke::new(1.5, AE_CTI_RED),
-        );
-        let head_top = ruler_rect.top() + 1.0;
-        let head_mid = ruler_rect.top() + 7.0;
-        let head_tip = ruler_rect.top() + 12.0;
-        let cti_poly = vec![
-            Pos2::new(cti_x - 5.0, head_top),
-            Pos2::new(cti_x + 5.0, head_top),
-            Pos2::new(cti_x + 5.0, head_mid),
-            Pos2::new(cti_x, head_tip),
-            Pos2::new(cti_x - 5.0, head_mid),
-        ];
-        painter.add(Shape::convex_polygon(
-            cti_poly,
-            AE_BLUE,
-            Stroke::new(1.0, CS6_BEVEL_LO),
-        ));
-    }
-
-    fn draw_transport_bar(&mut self, ui: &mut egui::Ui, state: &crate::player::PlayerState) {
-        let mut action_prev = false;
-        let mut action_next = false;
-        let mut action_toggle_pause = false;
-        let mut action_frame_back = false;
-        let mut action_frame_fwd = false;
-        let mut action_toggle_mute = false;
-        let mut action_volume: Option<f64> = None;
-        let mut action_speed: Option<f64> = None;
-        let mut action_audio: Option<Option<i64>> = None;
-        let mut action_sub: Option<Option<i64>> = None;
-        let mut action_load_sub = false;
-        let mut action_sub_delay: Option<f64> = None;
-
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 22.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-
-            // Left: Crisp Vector Transport Controls
-            let has_prev = self.playlist_index.is_some_and(|i| i > 0);
-            let has_next = self
-                .playlist_index
-                .is_some_and(|i| i + 1 < self.playlist.len());
-
-            ui.add_enabled_ui(has_prev, |ui| {
-                if cs6_icon_btn(ui, VecIcon::Prev, false, AE_BLUE)
-                    .on_hover_text("Sebelumnya")
-                    .clicked()
-                {
-                    action_prev = true;
-                }
-            });
-
-            ui.add_enabled_ui(state.is_loaded, |ui| {
-                if cs6_icon_btn(ui, VecIcon::FrameBack, false, AE_BLUE)
-                    .on_hover_text("Mundur 1 Frame (, / PgUp)")
-                    .clicked()
-                {
-                    action_frame_back = true;
-                }
-                let is_playing = state.is_loaded && !state.paused;
-                let play_icon = if is_playing {
-                    VecIcon::Pause
-                } else {
-                    VecIcon::Play
-                };
-                if cs6_icon_btn(ui, play_icon, is_playing, AE_BLUE)
-                    .on_hover_text("Play / Pause (Space)")
-                    .clicked()
-                {
-                    action_toggle_pause = true;
-                }
-                if cs6_icon_btn(ui, VecIcon::FrameFwd, false, AE_BLUE)
-                    .on_hover_text("Maju 1 Frame (. / PgDn)")
-                    .clicked()
-                {
-                    action_frame_fwd = true;
-                }
-            });
-
-            ui.add_enabled_ui(has_next, |ui| {
-                if cs6_icon_btn(ui, VecIcon::Next, false, AE_BLUE)
-                    .on_hover_text("Berikutnya")
-                    .clicked()
-                {
-                    action_next = true;
-                }
-            });
-
-            ui.add_space(4.0);
-
-            // Signature AE CS6 Sunken Blue LCD Timecode
-            Frame::NONE
-                .fill(CS6_WELL)
-                .stroke(Stroke::new(1.0, CS6_BEVEL_LO))
-                .corner_radius(CornerRadius::same(2))
-                .inner_margin(Margin::symmetric(7, 2))
-                .show(ui, |ui| {
-                    let tc = if state.is_loaded {
-                        format_time_short_ms(state.time_pos)
-                    } else {
-                        "00:00.0".to_string()
-                    };
-                    ui.label(
-                        RichText::new(tc)
-                            .monospace()
-                            .strong()
-                            .size(12.5)
-                            .color(AE_BLUE),
-                    );
-                });
-
-            ui.label(
-                RichText::new(format!("/ {}", format_time_compact(state.duration)))
-                    .monospace()
-                    .size(11.0)
-                    .color(CS6_TEXT_DIM),
-            );
-
-            // Right: Trim toggle, Tracks, Speed, Volume
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-
-                // Trim toggle button (clean vector scissors + label)
-                ui.add_enabled_ui(state.is_loaded, |ui| {
-                    if cs6_trim_toggle_btn(ui, self.show_trim)
-                        .on_hover_text("Buka / Tutup Lossless Trim (T)")
-                        .clicked()
-                    {
-                        self.show_trim = !self.show_trim;
-                    }
-                });
-
-                cs6_vsep(ui);
-
-                // Subtitle menu
-                let sub_tracks: Vec<_> = state
-                    .tracks
-                    .iter()
-                    .filter(|t| t.track_type == "sub")
-                    .collect();
-                let active_sub = sub_tracks.iter().find(|t| t.selected && state.sub_visible);
-                ui.menu_button(
-                    RichText::new("SUB")
-                        .monospace()
-                        .size(10.5)
-                        .color(if active_sub.is_some() {
-                            AE_BLUE
-                        } else {
-                            CS6_TEXT_DIM
-                        }),
-                    |ui| {
-                        if ui
-                            .selectable_label(active_sub.is_none(), "Off")
-                            .clicked()
-                        {
-                            action_sub = Some(None);
-                            ui.close();
-                        }
-                        for t in &sub_tracks {
-                            if ui
-                                .selectable_label(t.selected && state.sub_visible, t.display_label())
-                                .clicked()
-                            {
-                                action_sub = Some(Some(t.id));
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("+ Muat Subtitle...").clicked() {
-                            action_load_sub = true;
-                            ui.close();
-                        }
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("{:+.1}s", state.sub_delay)).size(10.5));
-                            if ui.small_button("-0.1").clicked() {
-                                action_sub_delay = Some(state.sub_delay - 0.1);
-                            }
-                            if ui.small_button("0").clicked() {
-                                action_sub_delay = Some(0.0);
-                            }
-                            if ui.small_button("+0.1").clicked() {
-                                action_sub_delay = Some(state.sub_delay + 0.1);
-                            }
-                        });
-                    },
-                );
-
-                // Audio track menu (shown cleanly)
-                let audio_tracks: Vec<_> = state
-                    .tracks
-                    .iter()
-                    .filter(|t| t.track_type == "audio")
-                    .collect();
-                if audio_tracks.len() > 1 {
-                    ui.menu_button(
-                        RichText::new("AUD").monospace().size(10.5).color(CS6_TEXT),
-                        |ui| {
-                            if ui
-                                .selectable_label(audio_tracks.iter().all(|t| !t.selected), "Off")
-                                .clicked()
-                            {
-                                action_audio = Some(None);
-                                ui.close();
-                            }
-                            for t in &audio_tracks {
-                                if ui.selectable_label(t.selected, t.display_label()).clicked() {
-                                    action_audio = Some(Some(t.id));
-                                    ui.close();
-                                }
-                            }
-                        },
-                    );
-                }
-
-                // Speed menu
-                ui.menu_button(
-                    RichText::new(format!("{:.2}x", state.speed))
-                        .monospace()
-                        .size(10.5)
-                        .color(if (state.speed - 1.0).abs() > 0.01 {
-                            AE_GOLD
-                        } else {
-                            CS6_TEXT
-                        }),
-                    |ui| {
-                        for &sp in &[0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0] {
-                            if ui
-                                .selectable_label(
-                                    (state.speed - sp).abs() < 0.01,
-                                    format!("{:.2}x", sp),
-                                )
-                                .clicked()
-                            {
-                                action_speed = Some(sp);
-                                ui.close();
-                            }
-                        }
-                    },
-                );
-
-                cs6_vsep(ui);
-
-                // Volume slider + vector speaker icon
-                let mut vol = state.volume as f32;
-                ui.spacing_mut().slider_width = 74.0;
-                if ui
-                    .add(
-                        egui::Slider::new(&mut vol, 0.0..=150.0)
-                            .show_value(false)
-                            .trailing_fill(true),
-                    )
-                    .on_hover_text(format!("Volume {}%", state.volume.round() as i32))
-                    .changed()
-                {
-                    action_volume = Some(vol as f64);
-                }
-
-                let spk_icon = if state.muted || state.volume <= 0.1 {
-                    VecIcon::Muted
-                } else {
-                    VecIcon::Speaker
-                };
-                if cs6_icon_btn(ui, spk_icon, state.muted, AE_RED)
-                    .on_hover_text("Mute (M)")
-                    .clicked()
-                {
-                    action_toggle_mute = true;
-                }
-            });
-        });
-
-        if action_prev {
-            self.play_prev();
-        }
-        if action_next {
-            self.play_next();
-        }
-        if action_load_sub {
-            self.open_external_subtitle_dialog();
-        }
-        if let Some(p) = self.player.as_mut() {
-            if action_toggle_pause {
-                p.toggle_pause();
-            }
-            if action_frame_back {
-                p.frame_back_step();
-            }
-            if action_frame_fwd {
-                p.frame_step();
-            }
-            if action_toggle_mute {
-                p.toggle_mute();
-            }
-            if let Some(v) = action_volume {
-                p.set_volume(v);
-            }
-            if let Some(sp) = action_speed {
-                p.set_speed(sp);
-            }
-            if let Some(aid) = action_audio {
-                p.set_audio_track(aid);
-            }
-            if let Some(sid) = action_sub {
-                p.set_sub_track(sid);
-            }
-            if let Some(delay) = action_sub_delay {
-                p.set_sub_delay(delay);
-            }
-        }
-    }
-
-    /// Ultra-clean SINGLE-ROW Lossless Trim bar (only shown when Trim is toggled ON)
-    fn draw_compact_trim_strip(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        state: &crate::player::PlayerState,
-    ) {
-        let duration = state.duration.max(0.0);
-        let mut seek_to: Option<f64> = None;
-        let mut do_export = false;
-        let mut play_output: Option<PathBuf> = None;
-
-        Frame::NONE
-            .fill(CS6_BAR)
-            .stroke(Stroke::new(1.0, CS6_BEVEL_LO))
-            .corner_radius(CornerRadius::same(2))
-            .inner_margin(Margin::symmetric(8, 5))
-            .show(ui, |ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 22.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-
-                    if cs6_btn(ui, "In [B]", false, AE_GOLD)
-                        .on_hover_text("Set awal potongan ke posisi saat ini (B / I)")
-                        .clicked()
-                    {
-                        self.trim_start = state.time_pos.clamp(0.0, duration);
-                        if self.trim_end <= self.trim_start + 0.05 {
-                            self.trim_end = duration;
-                        }
-                    }
-                    if cs6_time_pill(ui, &format_time_short_ms(self.trim_start))
-                        .on_hover_text("Lompat ke titik In")
-                        .clicked()
-                    {
-                        seek_to = Some(self.trim_start);
-                    }
-
-                    if cs6_btn(ui, "Out [N]", false, AE_GOLD)
-                        .on_hover_text("Set akhir potongan ke posisi saat ini (N / O)")
-                        .clicked()
-                    {
-                        self.trim_end = state.time_pos.clamp(0.0, duration);
-                        if self.trim_start >= self.trim_end {
-                            self.trim_start = 0.0;
-                        }
-                    }
-                    if cs6_time_pill(ui, &format_time_short_ms(self.trim_end))
-                        .on_hover_text("Lompat ke titik Out")
-                        .clicked()
-                    {
-                        seek_to = Some(self.trim_end);
-                    }
-
-                    let clip_dur = (self.trim_end - self.trim_start).max(0.0);
-                    ui.label(
-                        RichText::new(format!("({})", format_time_short_ms(clip_dur)))
-                            .monospace()
-                            .size(10.5)
-                            .color(AE_GOLD),
-                    );
-
-                    cs6_vsep(ui);
-
-                    if cs6_btn(ui, "Loop", self.trim_loop_preview, AE_GOLD)
-                        .on_hover_text("Putar berulang rentang trim (L)")
-                        .clicked()
-                    {
-                        self.trim_loop_preview = !self.trim_loop_preview;
-                        if self.trim_loop_preview {
-                            seek_to = Some(self.trim_start);
-                            if let Some(p) = self.player.as_mut() {
-                                p.set_pause(false);
-                            }
-                        }
-                    }
-                    if cs6_btn(ui, "Reset", false, AE_BLUE).clicked() {
-                        self.trim_start = 0.0;
-                        self.trim_end = duration;
-                        self.trim_loop_preview = false;
-                    }
-
-                    cs6_vsep(ui);
-
-                    egui::ComboBox::from_id_salt("cs6_trim_mode_min")
-                        .width(116.0)
-                        .selected_text(match self.trim_mode {
-                            TrimMode::LosslessCopy => "Lossless (Asli)",
-                            TrimMode::FrameAccurateMatchBitrate => "Presisi Frame",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.trim_mode,
-                                TrimMode::LosslessCopy,
-                                "Lossless (Asli · Instan)",
-                            );
-                            ui.selectable_value(
-                                &mut self.trim_mode,
-                                TrimMode::FrameAccurateMatchBitrate,
-                                "Presisi Frame (Bitrate Asli)",
-                            );
-                        });
-
-                    ui.checkbox(&mut self.trim_include_subs, "Sub");
-
-                    let can_trim = !self.trimmer.is_running()
-                        && self.trimmer.ffmpeg_path.is_some()
-                        && state.source_path.is_some()
-                        && self.trim_end > self.trim_start + 0.05;
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled_ui(can_trim, |ui| {
-                            let btn = egui::Button::new(
-                                RichText::new("  Simpan Trim...  ")
-                                    .strong()
-                                    .size(11.0)
-                                    .color(Color32::from_rgb(18, 14, 8)),
-                            )
-                            .fill(AE_GOLD)
-                            .stroke(Stroke::new(1.0, CS6_BEVEL_LO))
-                            .corner_radius(CornerRadius::same(2));
-                            if ui
-                                .add(btn)
-                                .on_hover_text("Potong dengan bitrate & resolusi asli terjaga (Ctrl+E)")
-                                .clicked()
-                            {
-                                do_export = true;
-                            }
-                        });
-                        if self.trimmer.ffmpeg_path.is_none() {
-                            ui.label(
-                                RichText::new("FFmpeg tidak ditemukan")
-                                    .size(10.5)
-                                    .color(AE_RED),
-                            );
-                        }
-                    });
-                });
-
-                // Compact status strip only while running or finished
-                match self.trimmer.current_status() {
-                    TrimStatus::Idle => {}
-                    TrimStatus::Running {
-                        progress,
-                        speed,
-                        elapsed_secs,
-                    } => {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            let label = if speed.is_empty() {
-                                format!("{:.0}% ({:.1}s)", progress * 100.0, elapsed_secs)
-                            } else {
-                                format!("{:.0}% · {} · {:.1}s", progress * 100.0, speed, elapsed_secs)
-                            };
-                            ui.add(
-                                egui::ProgressBar::new(progress)
-                                    .desired_width(ui.available_width() - 56.0)
-                                    .text(label)
-                                    .fill(AE_GOLD),
-                            );
-                            if cs6_btn(ui, "Stop", false, AE_RED).clicked() {
-                                self.trimmer.cancel();
-                            }
-                        });
-                    }
-                    TrimStatus::Done {
-                        output_path,
-                        elapsed_secs,
-                        output_size_bytes,
-                        probe,
-                        ..
-                    } => {
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            let mut msg = format!(
-                                "Selesai ({:.1}s) · {}",
-                                elapsed_secs,
-                                format_bytes(output_size_bytes)
-                            );
-                            if let Some(p) = probe {
-                                if p.width > 0 && p.height > 0 {
-                                    msg.push_str(&format!(" · {}x{}", p.width, p.height));
-                                }
-                                let out_bps = if p.video_bitrate_bps > 0 {
-                                    p.video_bitrate_bps as f64
-                                } else {
-                                    p.overall_bitrate_bps as f64
-                                };
-                                if out_bps > 10_000.0 {
-                                    msg.push_str(&format!(" · {}", format_bitrate(out_bps)));
-                                }
-                            }
-                            ui.label(RichText::new(msg).monospace().size(10.5).color(AE_GREEN));
-                            if cs6_btn(ui, "Putar", false, AE_BLUE).clicked() {
-                                play_output = Some(output_path.clone());
-                            }
-                            if cs6_btn(ui, "Folder", false, AE_BLUE).clicked() {
-                                reveal_in_explorer(&output_path);
-                            }
-                            if cs6_btn(ui, "x", false, AE_RED).clicked() {
-                                self.trimmer.reset_status();
-                            }
-                        });
-                    }
-                    TrimStatus::Failed { error } => {
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(format!("Gagal: {}", error))
-                                    .size(10.5)
-                                    .color(AE_RED),
-                            );
-                            if cs6_btn(ui, "x", false, AE_RED).clicked() {
-                                self.trimmer.reset_status();
-                            }
-                        });
-                    }
-                    TrimStatus::Cancelled => {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Dibatalkan.").size(10.5).color(CS6_TEXT_DIM));
-                            if cs6_btn(ui, "x", false, AE_BLUE).clicked() {
-                                self.trimmer.reset_status();
-                            }
-                        });
-                    }
-                }
-            });
-
-        if let Some(t) = seek_to {
-            if let Some(p) = self.player.as_mut() {
-                p.seek_absolute(t);
-            }
-        }
-        if do_export {
-            self.trigger_trim_export(ctx);
-        }
-        if let Some(path) = play_output {
-            self.open_media_file(path, false);
-        }
-    }
-
-    // ========================================================================
-    // 4. Spacious Composition Viewport (Maximum Screen Area for Video!)
-    // ========================================================================
-    fn draw_viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let state = self
-            .player
-            .as_ref()
-            .map(|p| p.state.clone())
-            .unwrap_or_default();
-
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(CS6_COMP_BG))
-            .show(ui, |ui| {
-                let available = ui.available_rect_before_wrap();
-
-                if let Some(err) = self.init_error.clone() {
-                    self.draw_error_state(ui, &err);
-                    return;
-                }
-
-                if state.is_loaded {
-                    let response = ui.allocate_rect(available, Sense::click());
-
-                    if let Some(player) = self.player.as_ref() {
-                        let renderer = player.renderer();
-                        let cb = egui_glow::CallbackFn::new(move |info, painter| {
-                            if let Ok(mut r) = renderer.lock() {
-                                r.paint(info, painter);
-                            }
-                        });
-                        ui.painter().add(PaintCallback {
-                            rect: available,
-                            callback: Arc::new(cb),
-                        });
-                    }
-
-                    if response.double_clicked() {
-                        if self.was_single_click_paused {
-                            if let Some(p) = self.player.as_mut() {
-                                p.toggle_pause();
-                            }
-                            self.was_single_click_paused = false;
-                        }
-                        self.toggle_fullscreen(ctx);
-                    } else if response.clicked() {
-                        if let Some(p) = self.player.as_mut() {
-                            p.toggle_pause();
-                            self.was_single_click_paused = true;
-                            let paused = p.state.paused;
-                            self.show_toast(if paused { "Pause" } else { "Play" });
-                        }
-                    }
-
-                    if response.hovered() {
-                        let scroll_y = ctx.input(|i| i.smooth_scroll_delta.y);
-                        if scroll_y.abs() > 1.0 {
-                            let step = if scroll_y > 0.0 { 5.0 } else { -5.0 };
-                            if let Some(p) = self.player.as_mut() {
-                                let v = (p.state.volume + step).clamp(0.0, 150.0);
-                                p.set_volume(v);
-                                self.show_toast(format!("Vol {}%", v.round() as i32));
-                            }
-                        }
-                    }
-                } else {
-                    self.draw_welcome(ui);
-                }
-
-                if let Some(err) = state.last_error {
-                    egui::Area::new(Id::unique("cs6_err_min"))
-                        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -16.0))
-                        .order(Order::Foreground)
-                        .show(ctx, |ui| {
-                            Frame::NONE
-                                .fill(Color32::from_rgb(56, 26, 26))
-                                .stroke(Stroke::new(1.0, AE_RED))
-                                .corner_radius(CornerRadius::same(2))
-                                .inner_margin(Margin::symmetric(12, 6))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(err).color(CS6_TEXT_BRIGHT).size(11.5));
-                                });
-                        });
-                }
-            });
-    }
-
-    fn draw_welcome(&mut self, ui: &mut egui::Ui) {
-        let mut open_file = false;
-        let mut open_url = false;
-
-        ui.centered_and_justified(|ui| {
-            Frame::NONE
-                .fill(CS6_PANEL)
-                .stroke(Stroke::new(1.0, CS6_BEVEL_LO))
-                .corner_radius(CornerRadius::same(2))
-                .inner_margin(Margin::symmetric(28, 22))
-                .show(ui, |ui| {
-                    ui.set_max_width(400.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("HITAM")
-                                .strong()
-                                .size(22.0)
-                                .color(CS6_TEXT_BRIGHT),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("Drop video ke sini atau buka file")
-                                .size(11.5)
-                                .color(CS6_TEXT_DIM),
-                        );
-                        ui.add_space(16.0);
-
-                        ui.horizontal(|ui| {
-                            let primary = egui::Button::new(
-                                RichText::new("   Buka File (Ctrl+O)   ")
-                                    .strong()
-                                    .size(11.5)
-                                    .color(Color32::from_rgb(16, 20, 26)),
-                            )
-                            .fill(AE_BLUE)
-                            .stroke(Stroke::new(1.0, CS6_BEVEL_LO))
-                            .corner_radius(CornerRadius::same(2))
-                            .min_size(Vec2::new(170.0, 28.0));
-                            if ui.add(primary).clicked() {
-                                open_file = true;
-                            }
-
-                            ui.add_space(6.0);
-
-                            let sec = egui::Button::new(
-                                RichText::new("  Buka URL  ")
-                                    .size(11.5)
-                                    .color(CS6_TEXT_BRIGHT),
-                            )
-                            .fill(CS6_RAISED)
-                            .stroke(Stroke::new(1.0, CS6_BEVEL_LO))
-                            .corner_radius(CornerRadius::same(2))
-                            .min_size(Vec2::new(100.0, 28.0));
-                            if ui.add(sec).clicked() {
-                                open_url = true;
-                            }
-                        });
-
-                        ui.add_space(14.0);
-                        ui.label(
-                            RichText::new("Space: Play  |  B / N: Trim In / Out  |  T: Trim  |  F: Fullscreen")
-                                .monospace()
-                                .size(10.0)
-                                .color(CS6_TEXT_DIM),
-                        );
-                    });
-                });
-        });
-
-        if open_file {
-            self.open_file_dialog();
-        }
-        if open_url {
-            self.show_url_dialog = true;
-        }
-    }
-
-    fn draw_error_state(&self, ui: &mut egui::Ui, err: &str) {
-        ui.centered_and_justified(|ui| {
-            Frame::NONE
-                .fill(Color32::from_rgb(44, 24, 24))
-                .stroke(Stroke::new(1.0, AE_RED))
-                .corner_radius(CornerRadius::same(2))
-                .inner_margin(Margin::same(16))
-                .show(ui, |ui| {
-                    ui.set_max_width(480.0);
-                    ui.label(RichText::new(err).monospace().size(11.0).color(CS6_TEXT_BRIGHT));
-                });
-        });
-    }
-
-    // ========================================================================
-    // 5. Overlays & Dialogs
-    // ========================================================================
-    fn draw_overlays(&mut self, ctx: &egui::Context) {
-        let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        if hovering_files {
-            egui::Area::new(Id::unique("cs6_drop_min"))
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .order(Order::Foreground)
-                .show(ctx, |ui| {
-                    Frame::NONE
-                        .fill(Color32::from_rgba_premultiplied(30, 30, 30, 240))
-                        .stroke(Stroke::new(2.0, AE_GOLD))
-                        .corner_radius(CornerRadius::same(2))
-                        .inner_margin(Margin::symmetric(20, 12))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("Lepas file untuk memutar")
-                                    .strong()
-                                    .size(13.0)
-                                    .color(AE_GOLD),
-                            );
-                        });
-                });
-        }
-
+    fn on_timer(&mut self) {
         if let Some(ref toast) = self.toast {
-            if Instant::now() < toast.until {
-                egui::Area::new(Id::unique("cs6_toast_min"))
-                    .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 40.0))
-                    .order(Order::Foreground)
-                    .interactable(false)
-                    .show(ctx, |ui| {
-                        Frame::NONE
-                            .fill(Color32::from_rgba_premultiplied(26, 26, 26, 232))
-                            .stroke(Stroke::new(1.0, AE_BLUE))
-                            .corner_radius(CornerRadius::same(2))
-                            .inner_margin(Margin::symmetric(10, 4))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&toast.text)
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(CS6_TEXT_BRIGHT),
-                                );
-                            });
-                    });
-                ctx.request_repaint_after(std::time::Duration::from_millis(120));
-            } else {
+            if Instant::now() >= toast.until {
                 self.toast = None;
+                self.invalidate_all();
             }
         }
 
-        if self.show_url_dialog {
-            let mut open = self.show_url_dialog;
-            let mut submit = false;
-            egui::Window::new("Buka URL Stream")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.set_min_width(380.0);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.url_input)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("https://..."),
-                    );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        submit = true;
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if cs6_btn(ui, "Putar", true, AE_BLUE).clicked() {
-                                submit = true;
-                            }
-                            if cs6_btn(ui, "Batal", false, AE_BLUE).clicked() {
-                                self.show_url_dialog = false;
-                            }
-                        });
-                    });
-                });
-            if !open {
-                self.show_url_dialog = false;
-            }
-            if submit {
-                let url = self.url_input.trim().to_string();
-                if !url.is_empty() {
-                    self.show_url_dialog = false;
-                    self.trim_start = 0.0;
-                    self.trim_end = 0.0;
-                    self.trim_loop_preview = false;
-                    if let Some(p) = self.player.as_mut() {
-                        p.load_url(&url);
-                    }
-                }
+        let allow_hide = (self.fullscreen || self.autohide_in_window)
+            && self.state().is_loaded
+            && !self.state().paused
+            && self.drag_mode == DragMode::None;
+        if allow_hide && self.chrome_visible && self.last_interaction.elapsed().as_secs_f32() > 2.2 {
+            // Don't hide if pointer is resting on top or bottom bar
+            let on_chrome = self.layout.top_bar.contains(self.mouse_pos.0, self.mouse_pos.1)
+                || self
+                    .layout
+                    .bottom_dock
+                    .contains(self.mouse_pos.0, self.mouse_pos.1);
+            if !on_chrome {
+                self.chrome_visible = false;
+                self.recompute_layout();
+                self.update_video_hwnd_bounds();
+                self.invalidate_all();
             }
         }
-
-        if self.show_shortcuts_dialog {
-            let mut open = self.show_shortcuts_dialog;
-            egui::Window::new("Pintasan Keyboard")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.set_min_width(340.0);
-                    let rows = [
-                        ("Space", "Play / Pause"),
-                        ("Left / Right", "Seek 5s (Shift = 1s)"),
-                        (", / . atau PgUp/Dn", "Frame Mundur / Maju"),
-                        ("B / N (atau I / O)", "Set Trim In / Out"),
-                        ("T / L", "Toggle Trim / Loop Trim"),
-                        ("Ctrl + E", "Simpan Trim Lossless"),
-                        ("Up / Down / Scroll", "Volume (M = Mute)"),
-                        ("[ / ] / Backspace", "Kecepatan Putar"),
-                        ("S / Z / X", "Subtitle / Delay"),
-                        ("P / Tab / F", "Playlist / Info / Fullscreen"),
-                        ("F12 / R", "Snapshot PNG / Putar 90°"),
-                    ];
-                    for (k, v) in rows {
-                        cs6_info_row(ui, k, v);
-                    }
-                });
-            if !open {
-                self.show_shortcuts_dialog = false;
-            }
-        }
-
-        self.draw_update_dialog(ctx);
+        self.sync_timer();
     }
+}
 
-    fn draw_update_dialog(&mut self, ctx: &egui::Context) {
-        let state = self.updater.current_state();
+// ============================================================================
+// Win32 Entry Point & Window Procedures
+// ============================================================================
+pub fn run(initial_file: Option<PathBuf>) {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-        if let UpdateState::UpdateAvailable(ref rel) = state {
-            if self.update_prompted_tag.as_deref() != Some(rel.tag_name.as_str()) {
-                self.update_prompted_tag = Some(rel.tag_name.clone());
-                self.show_update_dialog = true;
-            }
-        }
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let main_class = to_wide("HitamMainWndClass");
+        let video_class = to_wide("HitamVideoChildClass");
 
-        if !self.update_feedback_handled {
-            match &state {
-                UpdateState::UpToDate {
-                    current,
-                    manual: true,
-                } => {
-                    self.update_feedback_handled = true;
-                    self.show_toast(format!("Hitam v{} sudah terbaru", current));
-                }
-                UpdateState::Error {
-                    message,
-                    manual: true,
-                } => {
-                    self.update_feedback_handled = true;
-                    self.show_toast(format!("Cek update gagal: {}", message));
-                }
-                _ => {}
-            }
-        }
+        let icon = LoadIconW(hinstance, 1 as *const u16);
+        let arrow = LoadCursorW(std::ptr::null_mut(), IDC_ARROW);
 
-        if let UpdateState::ReadyToInstall { ref msi_path, .. } = state {
-            if !self.update_install_launched {
-                self.update_install_launched = true;
-                match launch_msi_installer(msi_path) {
-                    Ok(()) => {
-                        self.show_toast("Membuka installer...");
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                    Err(e) => self.show_toast(e),
-                }
-            }
-        }
+        let wc_main = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+            lpfnWndProc: Some(main_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: icon,
+            hCursor: arrow,
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: main_class.as_ptr(),
+            hIconSm: icon,
+        };
+        RegisterClassExW(&wc_main);
 
-        if !self.show_update_dialog {
+        let wc_video = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(video_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: arrow,
+            hbrBackground: CreateSolidBrush(CS6_COMP_BG),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: video_class.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        RegisterClassExW(&wc_video);
+
+        // Center 1180x720 window on primary monitor
+        let scr_w = GetSystemMetrics(SM_CXSCREEN);
+        let scr_h = GetSystemMetrics(SM_CYSCREEN);
+        let win_w = 1180.min(scr_w - 80);
+        let win_h = 720.min(scr_h - 80);
+        let pos_x = ((scr_w - win_w) / 2).max(0);
+        let pos_y = ((scr_h - win_h) / 2).max(0);
+
+        let title = to_wide("Hitam");
+        let hwnd = CreateWindowExW(
+            WS_EX_ACCEPTFILES,
+            main_class.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            pos_x,
+            pos_y,
+            win_w,
+            win_h,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
             return;
         }
 
-        let mut open = self.show_update_dialog;
-        let cur_ver = effective_current_version();
+        // Native Windows 10/11 dark titlebar
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
 
-        egui::Window::new("Pembaruan Hitam")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_min_width(430.0);
-                ui.set_max_width(480.0);
+        let video_hwnd = CreateWindowExW(
+            0,
+            video_class.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_CLIPSIBLINGS,
+            0,
+            28,
+            win_w,
+            win_h - 104,
+            hwnd,
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        );
 
-                match state {
-                    UpdateState::UpdateAvailable(rel) => {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("v{} -> v{}", cur_ver, rel.version))
-                                    .monospace()
-                                    .strong()
-                                    .size(14.0)
-                                    .color(AE_GREEN),
-                            );
-                            if rel.msi_size > 0 {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(format!("MSI · {}", format_bytes(rel.msi_size)))
-                                            .monospace()
-                                            .size(10.5)
-                                            .color(CS6_TEXT_DIM),
-                                    );
-                                });
-                            }
-                        });
-                        if !rel.body.trim().is_empty() {
-                            ui.add_space(6.0);
-                            Frame::NONE
-                                .fill(CS6_WELL)
-                                .stroke(Stroke::new(1.0, CS6_BEVEL_LO))
-                                .corner_radius(CornerRadius::same(2))
-                                .inner_margin(Margin::same(8))
-                                .show(ui, |ui| {
-                                    egui::ScrollArea::vertical()
-                                        .max_height(150.0)
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(rel.body.trim())
-                                                    .size(11.0)
-                                                    .color(CS6_TEXT),
-                                            );
-                                        });
-                                });
-                        }
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            if rel.msi_download_url.is_some() {
-                                let btn = egui::Button::new(
-                                    RichText::new("  Unduh & Pasang Update (.msi)  ")
-                                        .strong()
-                                        .size(11.5)
-                                        .color(Color32::from_rgb(12, 22, 14)),
-                                )
-                                .fill(AE_GREEN)
-                                .stroke(Stroke::new(1.0, CS6_BEVEL_LO))
-                                .corner_radius(CornerRadius::same(2));
-                                if ui.add(btn).clicked() {
-                                    self.update_install_launched = false;
-                                    self.updater.download_msi(rel.clone(), ctx.clone());
-                                }
-                            }
-                            if cs6_btn(ui, "GitHub", false, AE_BLUE).clicked() {
-                                open_url_in_browser(&rel.html_url);
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if cs6_btn(ui, "Nanti", false, AE_BLUE).clicked() {
-                                    self.show_update_dialog = false;
-                                }
-                            });
-                        });
-                    }
-                    UpdateState::Downloading {
-                        release,
-                        downloaded,
-                        total,
-                    } => {
-                        let frac = if total > 0 {
-                            (downloaded as f32 / total as f32).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        ui.label(
-                            RichText::new(format!("Mengunduh v{}...", release.version))
-                                .size(12.5)
-                                .color(CS6_TEXT_BRIGHT),
-                        );
-                        ui.add_space(6.0);
-                        let prog = if total > 0 {
-                            format!(
-                                "{} / {} ({:.0}%)",
-                                format_bytes(downloaded),
-                                format_bytes(total),
-                                frac * 100.0
-                            )
-                        } else {
-                            format!("{}...", format_bytes(downloaded))
-                        };
-                        ui.add(
-                            egui::ProgressBar::new(frac)
-                                .desired_width(ui.available_width())
-                                .text(prog)
-                                .fill(AE_BLUE),
-                        );
-                        ui.add_space(8.0);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if cs6_btn(ui, "Batal", false, AE_RED).clicked() {
-                                self.updater.cancel();
-                            }
-                        });
-                    }
-                    UpdateState::ReadyToInstall { release, msi_path } => {
-                        ui.label(
-                            RichText::new(format!("Hitam v{} siap dipasang.", release.version))
-                                .color(AE_GREEN),
-                        );
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if cs6_btn(ui, "Pasang Sekarang", true, AE_GREEN).clicked() {
-                                if launch_msi_installer(&msi_path).is_ok() {
-                                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                                }
-                            }
-                            if cs6_btn(ui, "Folder", false, AE_BLUE).clicked() {
-                                reveal_in_explorer(&msi_path);
-                            }
-                        });
-                    }
-                    UpdateState::Error { message, .. } => {
-                        ui.label(RichText::new(message).color(AE_RED).size(11.5));
-                        ui.add_space(8.0);
-                        if cs6_btn(ui, "Coba Lagi", false, AE_BLUE).clicked() {
-                            self.trigger_manual_update_check(ctx);
-                        }
-                    }
-                    _ => {
-                        ui.label(
-                            RichText::new(format!("Hitam v{} sudah terbaru.", cur_ver))
-                                .color(AE_GREEN),
-                        );
-                    }
-                }
-            });
+        DragAcceptFiles(hwnd, 1);
 
-        if !open {
-            self.show_update_dialog = false;
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let trim_wakeup = WakeupSignal::new(hwnd, WM_APP_TRIM_WAKEUP);
+        let update_wakeup = WakeupSignal::new(hwnd, WM_APP_UPDATE_WAKEUP);
+
+        let app = Box::new(App {
+            hwnd,
+            video_hwnd,
+            hinstance,
+            fonts: FontPack::new(dpi),
+            dpi,
+            player: None,
+            init_error: None,
+            idle_state: PlayerState::default(),
+            trimmer: TrimController::new(),
+            trim_wakeup,
+            updater: UpdateController::new(),
+            update_wakeup: Arc::clone(&update_wakeup),
+            update_prompted_tag: None,
+            update_feedback_handled: false,
+            update_install_launched: false,
+            playlist: Vec::new(),
+            playlist_index: None,
+            auto_advance: true,
+            eof_handled: false,
+            list_scroll: 0,
+            show_right_dock: false,
+            right_tab: RightTab::List,
+            show_trim: false,
+            fullscreen: false,
+            saved_placement: std::mem::zeroed(),
+            saved_style: 0,
+            always_on_top: false,
+            autohide_in_window: false,
+            chrome_visible: true,
+            trim_start: 0.0,
+            trim_end: 0.0,
+            trim_mode: TrimMode::LosslessCopy,
+            trim_include_subs: true,
+            trim_loop_preview: false,
+            drag_mode: DragMode::None,
+            hover_id: HitId::None,
+            mouse_pos: (0, 0),
+            mouse_in_window: false,
+            last_interaction: Instant::now(),
+            last_time_paint: Instant::now(),
+            was_single_click_paused: false,
+            toast: None,
+            pending_initial: initial_file,
+            last_title: "Hitam".to_string(),
+            layout: LayoutCache::default(),
+        });
+
+        let app_ptr = Box::into_raw(app);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
+
+        (*app_ptr).recompute_layout();
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+
+        // Open CLI file right after window is visible so startup feels instantaneous!
+        if (*app_ptr).pending_initial.is_some() {
+            PostMessageW(hwnd, WM_APP_OPEN_INITIAL, 0, 0);
         }
+
+        // Silent background GitHub update check
+        (*app_ptr).updater.check_for_updates(false, update_wakeup);
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        // Clean teardown
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        let mut boxed = Box::from_raw(app_ptr);
+        if let Some(p) = boxed.player.as_mut() {
+            p.shutdown();
+        }
+        drop(boxed);
     }
 }
 
-impl eframe::App for HitamApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+unsafe extern "system" fn video_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        // Route all mouse clicks, double-clicks, wheel, hover, and drag-drop straight to main window!
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_ERASEBKGND => 1,
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
 
-        if let Some(player) = self.player.as_mut() {
-            let newly_loaded = player.poll_events();
-            if newly_loaded {
-                self.trim_start = 0.0;
-                self.trim_end = player.state.duration;
-                self.eof_handled_for_current = false;
-            }
-            if player.state.is_loaded && player.state.duration > 0.0 && self.trim_end <= 0.0 {
-                self.trim_end = player.state.duration;
-            }
+unsafe extern "system" fn main_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut App;
+    if ptr.is_null() {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    let app = unsafe { &mut *ptr };
 
-            if self.trim_loop_preview
-                && player.state.is_loaded
-                && !player.state.paused
-                && self.trim_end > self.trim_start + 0.1
-            {
-                if player.state.time_pos >= self.trim_end
-                    || player.state.time_pos < self.trim_start - 0.5
-                {
-                    player.seek_absolute(self.trim_start);
+    match msg {
+        WM_APP_OPEN_INITIAL => {
+            if let Some(path) = app.pending_initial.take() {
+                app.open_media_file(path, true);
+            }
+            0
+        }
+        WM_APP_MPV_WAKEUP => {
+            app.handle_mpv_wakeup();
+            0
+        }
+        WM_APP_TRIM_WAKEUP => {
+            app.handle_trim_wakeup();
+            0
+        }
+        WM_APP_UPDATE_WAKEUP => {
+            app.handle_update_wakeup();
+            0
+        }
+        WM_TIMER => {
+            if wparam == TIMER_HUD {
+                app.on_timer();
+            }
+            0
+        }
+        WM_SIZE => {
+            app.recompute_layout();
+            app.update_video_hwnd_bounds();
+            app.invalidate_all();
+            0
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam & 0xFFFF) as u32;
+            if new_dpi >= 96 && new_dpi != app.dpi {
+                app.dpi = new_dpi;
+                app.fonts = FontPack::new(new_dpi);
+                app.recompute_layout();
+                app.update_video_hwnd_bounds();
+                app.invalidate_all();
+            }
+            0
+        }
+        WM_GETMINMAXINFO => {
+            let mmi = unsafe { &mut *(lparam as *mut MINMAXINFO) };
+            mmi.ptMinTrackSize.x = app.s(640);
+            mmi.ptMinTrackSize.y = app.s(380);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            app.paint(hdc, ps.rcPaint);
+            unsafe { EndPaint(hwnd, &ps) };
+            0
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            app.on_mouse_move(x, y);
+            0
+        }
+        WM_MOUSELEAVE_MSG => {
+            app.mouse_in_window = false;
+            if app.hover_id != HitId::None {
+                app.hover_id = HitId::None;
+                app.invalidate_rect(app.layout.top_bar);
+                app.invalidate_rect(app.layout.bottom_dock);
+                if app.show_right_dock {
+                    app.invalidate_rect(app.layout.right_dock);
                 }
             }
-
-            if self.auto_advance
-                && !self.trim_loop_preview
-                && player.state.is_loaded
-                && player.state.eof_reached
-                && !self.eof_handled_for_current
-            {
-                self.eof_handled_for_current = true;
-                let has_next = self
-                    .playlist_index
-                    .is_some_and(|i| i + 1 < self.playlist.len());
-                if has_next {
-                    self.play_next();
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            app.on_lbutton_down(x, y);
+            0
+        }
+        WM_LBUTTONDBLCLK => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            app.on_lbutton_dblclk(x, y);
+            0
+        }
+        WM_LBUTTONUP => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            app.on_lbutton_up(x);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xFFFF) as i16;
+            app.on_mouse_wheel(delta);
+            0
+        }
+        WM_SETCURSOR => {
+            if (lparam & 0xFFFF) as u32 == HTCLIENT {
+                let mut cur_id = IDC_ARROW;
+                let (mx, my) = app.mouse_pos;
+                if app.hover_id == HitId::Timeline && app.state().is_loaded {
+                    let in_wa = app
+                        .layout
+                        .workarea
+                        .is_some_and(|wa| my >= wa.y - 2 && my <= wa.bottom() + 2);
+                    let ws = app.time_to_x(app.trim_start);
+                    let we = app.time_to_x(app.trim_end);
+                    if in_wa && ((mx - ws).abs() <= 9 || (mx - we).abs() <= 9) {
+                        cur_id = IDC_SIZEWE;
+                    } else {
+                        cur_id = IDC_HAND;
+                    }
+                } else if !matches!(app.hover_id, HitId::None | HitId::VideoArea) {
+                    cur_id = IDC_HAND;
                 }
+                unsafe {
+                    SetCursor(LoadCursorW(std::ptr::null_mut(), cur_id));
+                }
+                return 1;
             }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
-
-        let desired_title = match self.player.as_ref() {
-            Some(p) if p.state.is_loaded && !p.state.title.is_empty() => {
-                format!("{} — Hitam", p.state.title)
+        WM_KEYDOWN => {
+            app.on_key_down((wparam & 0xFFFF) as u16);
+            0
+        }
+        WM_DROPFILES => {
+            app.on_drop_files(wparam as HDROP);
+            0
+        }
+        WM_CLOSE => {
+            if let Some(p) = app.player.as_mut() {
+                p.shutdown();
             }
-            _ => "Hitam".to_string(),
-        };
-        if desired_title != self.last_window_title {
-            self.last_window_title = desired_title.clone();
-            ctx.send_viewport_cmd(ViewportCommand::Title(desired_title));
-        }
-
-        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
-        if pointer_pos != self.last_pointer_pos && pointer_pos.is_some() {
-            self.last_pointer_pos = pointer_pos;
-            self.last_interaction = Instant::now();
-        }
-        if ctx.input(|i| i.pointer.any_down()) {
-            self.last_interaction = Instant::now();
-        }
-
-        self.handle_dropped_files(&ctx);
-        self.handle_shortcuts(&ctx);
-
-        let is_playing = self
-            .player
-            .as_ref()
-            .is_some_and(|p| p.state.is_loaded && !p.state.paused);
-        let idle_secs = self.last_interaction.elapsed().as_secs_f32();
-        let allow_autohide = self.fullscreen || self.cinema_autohide_in_window;
-        let show_chrome = !allow_autohide
-            || !is_playing
-            || self.show_url_dialog
-            || self.show_update_dialog
-            || self.show_shortcuts_dialog
-            || self.controls_hovered
-            || self.timeline_drag != TimelineDrag::None
-            || idle_secs < 2.6;
-
-        self.controls_hovered = false;
-
-        if show_chrome {
-            self.draw_top_bar(ui, &ctx);
-            self.draw_bottom_dock(ui, &ctx);
-            if self.show_right_dock {
-                self.draw_right_dock(ui);
+            unsafe {
+                DestroyWindow(hwnd);
             }
+            0
         }
-        self.draw_viewport(ui, &ctx);
-        self.draw_overlays(&ctx);
-
-        if allow_autohide && is_playing && show_chrome && !self.controls_hovered {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        WM_DESTROY => {
+            unsafe {
+                PostQuitMessage(0);
+            }
+            0
         }
-        if self.trimmer.is_running() || self.updater.is_busy() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        CS6_GUTTER.to_normalized_gamma_f32()
-    }
-
-    fn on_exit(&mut self, gl: Option<&glow::Context>) {
-        if let Some(player) = self.player.as_mut() {
-            player.shutdown(gl);
-        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
 
 // ============================================================================
-// Theme, Beveled CS6 Widgets & Crisp Vector-Drawn Icons (Zero Missing Glyphs!)
+// Lightweight Native Modal URL Input Dialog (Zero Airspace Conflict)
 // ============================================================================
-fn apply_cs6_theme(ctx: &egui::Context) {
-    let mut style = (*ctx.global_style()).clone();
-    style.spacing.item_spacing = Vec2::new(6.0, 4.0);
-    style.spacing.button_padding = Vec2::new(7.0, 3.0);
-    style.spacing.window_margin = Margin::same(8);
-
-    let mut v = egui::Visuals::dark();
-    v.window_fill = CS6_PANEL;
-    v.panel_fill = CS6_PANEL;
-    v.faint_bg_color = CS6_PANEL_ALT;
-    v.extreme_bg_color = CS6_WELL;
-    v.selection.bg_fill = Color32::from_rgb(56, 86, 114);
-    v.selection.stroke = Stroke::new(1.0, AE_BLUE);
-
-    v.widgets.noninteractive.bg_fill = CS6_PANEL;
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, CS6_TEXT);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, CS6_BEVEL_LO);
-    v.widgets.noninteractive.corner_radius = CornerRadius::same(2);
-
-    v.widgets.inactive.bg_fill = CS6_RAISED;
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, CS6_TEXT);
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, CS6_BEVEL_LO);
-    v.widgets.inactive.corner_radius = CornerRadius::same(2);
-
-    v.widgets.hovered.bg_fill = CS6_RAISED_HOVER;
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, CS6_TEXT_BRIGHT);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, CS6_BEVEL_HI);
-    v.widgets.hovered.corner_radius = CornerRadius::same(2);
-
-    v.widgets.active.bg_fill = CS6_PRESSED;
-    v.widgets.active.fg_stroke = Stroke::new(1.0, AE_BLUE);
-    v.widgets.active.bg_stroke = Stroke::new(1.0, AE_BLUE);
-    v.widgets.active.corner_radius = CornerRadius::same(2);
-
-    v.widgets.open.bg_fill = CS6_PRESSED;
-    v.widgets.open.fg_stroke = Stroke::new(1.0, CS6_TEXT_BRIGHT);
-    v.widgets.open.bg_stroke = Stroke::new(1.0, AE_GOLD);
-    v.widgets.open.corner_radius = CornerRadius::same(2);
-
-    v.window_stroke = Stroke::new(1.0, CS6_BEVEL_HI);
-    v.window_corner_radius = CornerRadius::same(3);
-
-    style.visuals = v;
-    ctx.set_global_style(style);
+struct UrlDialogState {
+    edit_hwnd: HWND,
+    result: Option<String>,
+    done: bool,
 }
 
-fn paint_cs6_button_bg(
-    painter: &egui::Painter,
-    rect: Rect,
-    active: bool,
-    hovered: bool,
-    down: bool,
-    accent: Color32,
-) {
-    let fill = if active || down {
-        CS6_PRESSED
-    } else if hovered {
-        CS6_RAISED_HOVER
-    } else {
-        CS6_RAISED
-    };
-    painter.rect_filled(rect, CornerRadius::same(2), fill);
-
-    if active || down {
-        painter.hline(
-            (rect.left() + 1.0)..=(rect.right() - 1.0),
-            rect.top() + 1.0,
-            Stroke::new(1.0, Color32::from_rgb(16, 16, 16)),
-        );
-        painter.hline(
-            (rect.left() + 2.0)..=(rect.right() - 2.0),
-            rect.bottom() - 1.5,
-            Stroke::new(1.5, accent),
-        );
-    } else {
-        let hi = if hovered {
-            Color32::from_rgb(108, 108, 108)
-        } else {
-            CS6_BEVEL_HI
+fn show_url_input_modal(owner: HWND, hinstance: HINSTANCE) -> Option<String> {
+    unsafe {
+        let cls = to_wide("HitamUrlDlgClass");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(url_dlg_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: CreateSolidBrush(CS6_PANEL),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
         };
-        painter.hline(
-            (rect.left() + 1.0)..=(rect.right() - 1.0),
-            rect.top() + 1.0,
-            Stroke::new(1.0, hi),
-        );
-    }
+        RegisterClassExW(&wc);
 
-    let border = if active {
-        accent
-    } else if hovered {
-        Color32::from_rgb(92, 92, 92)
-    } else {
-        CS6_BEVEL_LO
-    };
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(2),
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-}
-
-fn cs6_btn(ui: &mut egui::Ui, label: &str, active: bool, accent: Color32) -> egui::Response {
-    let font_id = FontId::proportional(11.0);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, CS6_TEXT);
-    let desired = Vec2::new((galley.size().x + 14.0).max(24.0), 21.0);
-    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
-
-    if ui.is_rect_visible(rect) {
-        let hovered = response.hovered() && ui.is_enabled();
-        let down = response.is_pointer_button_down_on();
-        let painter = ui.painter();
-        paint_cs6_button_bg(painter, rect, active, hovered, down, accent);
-
-        let col = if !ui.is_enabled() {
-            Color32::from_rgb(95, 95, 95)
-        } else if active {
-            accent
-        } else if hovered {
-            CS6_TEXT_BRIGHT
-        } else {
-            CS6_TEXT
+        let mut owner_rc = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
         };
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(11.0),
-            col,
+        GetWindowRect(owner, &mut owner_rc);
+        let dw = 440;
+        let dh = 128;
+        let dx = owner_rc.left + (owner_rc.right - owner_rc.left - dw) / 2;
+        let dy = owner_rc.top + (owner_rc.bottom - owner_rc.top - dh) / 2;
+
+        let title = to_wide("Buka URL Stream");
+        let dlg = CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            dx,
+            dy,
+            dw,
+            dh,
+            owner,
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
         );
-    }
+        if dlg.is_null() {
+            return None;
+        }
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            dlg,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const i32).cast(),
+            4,
+        );
 
-    response
-}
+        let edit_cls = to_wide("EDIT");
+        let btn_cls = to_wide("BUTTON");
+        let font = FontPack::new(96);
 
-fn cs6_icon_btn(
-    ui: &mut egui::Ui,
-    icon: VecIcon,
-    active: bool,
-    accent: Color32,
-) -> egui::Response {
-    let w = match icon {
-        VecIcon::Play | VecIcon::Pause => 28.0,
-        _ => 23.0,
-    };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(w, 21.0), Sense::click());
+        let edit = CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            edit_cls.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+            14,
+            18,
+            dw - 42,
+            24,
+            dlg,
+            101 as HMENU,
+            hinstance,
+            std::ptr::null(),
+        );
+        SendMessageW(edit, WM_SETFONT, font.ui as WPARAM, 1);
 
-    if ui.is_rect_visible(rect) {
-        let hovered = response.hovered() && ui.is_enabled();
-        let down = response.is_pointer_button_down_on();
-        let painter = ui.painter();
-        paint_cs6_button_bg(painter, rect, active, hovered, down, accent);
+        let ok_txt = to_wide("Putar");
+        let ok_btn = CreateWindowExW(
+            0,
+            btn_cls.as_ptr(),
+            ok_txt.as_ptr(),
+            WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON as u32,
+            dw - 178,
+            56,
+            72,
+            26,
+            dlg,
+            1 as HMENU,
+            hinstance,
+            std::ptr::null(),
+        );
+        SendMessageW(ok_btn, WM_SETFONT, font.ui as WPARAM, 1);
 
-        let col = if !ui.is_enabled() {
-            Color32::from_rgb(90, 90, 90)
-        } else if active {
-            accent
-        } else if hovered {
-            CS6_TEXT_BRIGHT
-        } else {
-            CS6_TEXT
+        let can_txt = to_wide("Batal");
+        let can_btn = CreateWindowExW(
+            0,
+            btn_cls.as_ptr(),
+            can_txt.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            dw - 100,
+            56,
+            72,
+            26,
+            dlg,
+            2 as HMENU,
+            hinstance,
+            std::ptr::null(),
+        );
+        SendMessageW(can_btn, WM_SETFONT, font.ui as WPARAM, 1);
+
+        let mut st = UrlDialogState {
+            edit_hwnd: edit,
+            result: None,
+            done: false,
         };
-        paint_vec_icon(painter, rect.center(), icon, col);
-    }
+        SetWindowLongPtrW(dlg, GWLP_USERDATA, (&mut st as *mut UrlDialogState) as isize);
 
-    response
-}
+        EnableWindow(owner, 0);
+        ShowWindow(dlg, SW_SHOW);
+        SetFocus(edit);
 
-fn cs6_trim_toggle_btn(ui: &mut egui::Ui, active: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(56.0, 21.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let hovered = response.hovered() && ui.is_enabled();
-        let down = response.is_pointer_button_down_on();
-        let painter = ui.painter();
-        paint_cs6_button_bg(painter, rect, active, hovered, down, AE_GOLD);
+        let mut msg: MSG = std::mem::zeroed();
+        while !st.done && GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN as usize {
+                SendMessageW(dlg, WM_COMMAND, 1, 0);
+                continue;
+            }
+            if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize {
+                SendMessageW(dlg, WM_COMMAND, 2, 0);
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
 
-        let col = if !ui.is_enabled() {
-            Color32::from_rgb(90, 90, 90)
-        } else if active {
-            AE_GOLD
-        } else if hovered {
-            CS6_TEXT_BRIGHT
-        } else {
-            CS6_TEXT
-        };
-        paint_vec_icon(
-            painter,
-            Pos2::new(rect.left() + 11.0, rect.center().y),
-            VecIcon::Trim,
-            col,
-        );
-        painter.text(
-            Pos2::new(rect.left() + 22.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            "Trim",
-            FontId::proportional(11.0),
-            col,
-        );
-    }
-    response
-}
-
-fn paint_vec_icon(painter: &egui::Painter, c: Pos2, icon: VecIcon, col: Color32) {
-    match icon {
-        VecIcon::Play => {
-            let pts = vec![
-                Pos2::new(c.x - 3.5, c.y - 5.0),
-                Pos2::new(c.x - 3.5, c.y + 5.0),
-                Pos2::new(c.x + 5.0, c.y),
-            ];
-            painter.add(Shape::convex_polygon(pts, col, Stroke::NONE));
-        }
-        VecIcon::Pause => {
-            let r1 = Rect::from_min_max(
-                Pos2::new(c.x - 4.0, c.y - 4.5),
-                Pos2::new(c.x - 1.2, c.y + 4.5),
-            );
-            let r2 = Rect::from_min_max(
-                Pos2::new(c.x + 1.2, c.y - 4.5),
-                Pos2::new(c.x + 4.0, c.y + 4.5),
-            );
-            painter.rect_filled(r1, CornerRadius::ZERO, col);
-            painter.rect_filled(r2, CornerRadius::ZERO, col);
-        }
-        VecIcon::Prev => {
-            let bar = Rect::from_min_max(
-                Pos2::new(c.x - 4.5, c.y - 4.0),
-                Pos2::new(c.x - 2.8, c.y + 4.0),
-            );
-            painter.rect_filled(bar, CornerRadius::ZERO, col);
-            let tri = vec![
-                Pos2::new(c.x + 4.5, c.y - 4.2),
-                Pos2::new(c.x + 4.5, c.y + 4.2),
-                Pos2::new(c.x - 2.2, c.y),
-            ];
-            painter.add(Shape::convex_polygon(tri, col, Stroke::NONE));
-        }
-        VecIcon::Next => {
-            let bar = Rect::from_min_max(
-                Pos2::new(c.x + 2.8, c.y - 4.0),
-                Pos2::new(c.x + 4.5, c.y + 4.0),
-            );
-            painter.rect_filled(bar, CornerRadius::ZERO, col);
-            let tri = vec![
-                Pos2::new(c.x - 4.5, c.y - 4.2),
-                Pos2::new(c.x - 4.5, c.y + 4.2),
-                Pos2::new(c.x + 2.2, c.y),
-            ];
-            painter.add(Shape::convex_polygon(tri, col, Stroke::NONE));
-        }
-        VecIcon::FrameBack => {
-            let tri = vec![
-                Pos2::new(c.x + 2.0, c.y - 3.8),
-                Pos2::new(c.x + 2.0, c.y + 3.8),
-                Pos2::new(c.x - 3.5, c.y),
-            ];
-            painter.add(Shape::convex_polygon(tri, col, Stroke::NONE));
-            painter.vline(c.x + 3.8, (c.y - 3.5)..=(c.y + 3.5), Stroke::new(1.4, col));
-        }
-        VecIcon::FrameFwd => {
-            let tri = vec![
-                Pos2::new(c.x - 2.0, c.y - 3.8),
-                Pos2::new(c.x - 2.0, c.y + 3.8),
-                Pos2::new(c.x + 3.5, c.y),
-            ];
-            painter.add(Shape::convex_polygon(tri, col, Stroke::NONE));
-            painter.vline(c.x - 3.8, (c.y - 3.5)..=(c.y + 3.5), Stroke::new(1.4, col));
-        }
-        VecIcon::Speaker => {
-            let box_r = Rect::from_min_max(
-                Pos2::new(c.x - 5.5, c.y - 2.2),
-                Pos2::new(c.x - 2.5, c.y + 2.2),
-            );
-            painter.rect_filled(box_r, CornerRadius::ZERO, col);
-            let cone = vec![
-                Pos2::new(c.x - 2.8, c.y - 2.2),
-                Pos2::new(c.x + 1.2, c.y - 4.8),
-                Pos2::new(c.x + 1.2, c.y + 4.8),
-                Pos2::new(c.x - 2.8, c.y + 2.2),
-            ];
-            painter.add(Shape::convex_polygon(cone, col, Stroke::NONE));
-            painter.line_segment(
-                [Pos2::new(c.x + 3.2, c.y - 2.4), Pos2::new(c.x + 3.2, c.y + 2.4)],
-                Stroke::new(1.3, col),
-            );
-            painter.line_segment(
-                [Pos2::new(c.x + 5.2, c.y - 4.0), Pos2::new(c.x + 5.2, c.y + 4.0)],
-                Stroke::new(1.3, col),
-            );
-        }
-        VecIcon::Muted => {
-            let box_r = Rect::from_min_max(
-                Pos2::new(c.x - 5.5, c.y - 2.2),
-                Pos2::new(c.x - 2.5, c.y + 2.2),
-            );
-            painter.rect_filled(box_r, CornerRadius::ZERO, col);
-            let cone = vec![
-                Pos2::new(c.x - 2.8, c.y - 2.2),
-                Pos2::new(c.x + 0.8, c.y - 4.5),
-                Pos2::new(c.x + 0.8, c.y + 4.5),
-                Pos2::new(c.x - 2.8, c.y + 2.2),
-            ];
-            painter.add(Shape::convex_polygon(cone, col, Stroke::NONE));
-            painter.line_segment(
-                [Pos2::new(c.x + 2.6, c.y - 2.6), Pos2::new(c.x + 6.0, c.y + 2.6)],
-                Stroke::new(1.4, col),
-            );
-            painter.line_segment(
-                [Pos2::new(c.x + 6.0, c.y - 2.6), Pos2::new(c.x + 2.6, c.y + 2.6)],
-                Stroke::new(1.4, col),
-            );
-        }
-        VecIcon::Trim => {
-            // Crisp AE Work Area brackets [ ]
-            let s = Stroke::new(1.6, col);
-            painter.line_segment([Pos2::new(c.x - 4.0, c.y - 4.0), Pos2::new(c.x - 4.0, c.y + 4.0)], s);
-            painter.line_segment([Pos2::new(c.x - 4.0, c.y - 4.0), Pos2::new(c.x - 1.5, c.y - 4.0)], s);
-            painter.line_segment([Pos2::new(c.x - 4.0, c.y + 4.0), Pos2::new(c.x - 1.5, c.y + 4.0)], s);
-
-            painter.line_segment([Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], s);
-            painter.line_segment([Pos2::new(c.x + 1.5, c.y - 4.0), Pos2::new(c.x + 4.0, c.y - 4.0)], s);
-            painter.line_segment([Pos2::new(c.x + 1.5, c.y + 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], s);
-        }
-        VecIcon::Fullscreen => {
-            let s = Stroke::new(1.4, col);
-            let d = 4.5;
-            let l = 2.6;
-            // Top-left
-            painter.line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x - d + l, c.y - d)], s);
-            painter.line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x - d, c.y - d + l)], s);
-            // Top-right
-            painter.line_segment([Pos2::new(c.x + d, c.y - d), Pos2::new(c.x + d - l, c.y - d)], s);
-            painter.line_segment([Pos2::new(c.x + d, c.y - d), Pos2::new(c.x + d, c.y - d + l)], s);
-            // Bottom-left
-            painter.line_segment([Pos2::new(c.x - d, c.y + d), Pos2::new(c.x - d + l, c.y + d)], s);
-            painter.line_segment([Pos2::new(c.x - d, c.y + d), Pos2::new(c.x - d, c.y + d - l)], s);
-            // Bottom-right
-            painter.line_segment([Pos2::new(c.x + d, c.y + d), Pos2::new(c.x + d - l, c.y + d)], s);
-            painter.line_segment([Pos2::new(c.x + d, c.y + d), Pos2::new(c.x + d, c.y + d - l)], s);
-        }
+        EnableWindow(owner, 1);
+        SetForegroundWindow(owner);
+        DestroyWindow(dlg);
+        st.result
     }
 }
 
-fn cs6_time_pill(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(
-            RichText::new(label)
-                .monospace()
-                .size(10.5)
-                .color(AE_BLUE),
-        )
-        .fill(CS6_WELL)
-        .stroke(Stroke::new(1.0, CS6_BEVEL_LO))
-        .corner_radius(CornerRadius::same(2)),
-    )
-}
-
-fn cs6_dock_tab(ui: &mut egui::Ui, title: &str, active: bool) -> egui::Response {
-    let font_id = FontId::proportional(11.0);
-    let galley = ui.painter().layout_no_wrap(title.to_string(), font_id, CS6_TEXT);
-    let desired = Vec2::new(galley.size().x + 16.0, 22.0);
-    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
-
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let fill = if active { CS6_PANEL } else { CS6_BAR };
-        painter.rect_filled(rect, CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }, fill);
-        if active {
-            painter.hline(
-                (rect.left() + 1.0)..=(rect.right() - 1.0),
-                rect.top() + 1.0,
-                Stroke::new(2.0, AE_GOLD),
-            );
+unsafe extern "system" fn url_dlg_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut UrlDialogState;
+    if !ptr.is_null() {
+        let st = unsafe { &mut *ptr };
+        match msg {
+            WM_COMMAND => {
+                let id = (wparam & 0xFFFF) as u16;
+                if id == 1 {
+                    let len = unsafe { GetWindowTextLengthW(st.edit_hwnd) };
+                    if len > 0 {
+                        let mut buf = vec![0u16; (len + 1) as usize];
+                        unsafe {
+                            GetWindowTextW(st.edit_hwnd, buf.as_mut_ptr(), len + 1);
+                        }
+                        if let Ok(s) = String::from_utf16(&buf[..len as usize]) {
+                            let t = s.trim().to_string();
+                            if !t.is_empty() {
+                                st.result = Some(t);
+                            }
+                        }
+                    }
+                    st.done = true;
+                    return 0;
+                } else if id == 2 {
+                    st.done = true;
+                    return 0;
+                }
+            }
+            WM_CLOSE => {
+                st.done = true;
+                return 0;
+            }
+            _ => {}
         }
-        painter.text(
-            rect.center() + Vec2::new(0.0, 1.0),
-            Align2::CENTER_CENTER,
-            title,
-            FontId::proportional(11.0),
-            if active { CS6_TEXT_BRIGHT } else { CS6_TEXT_DIM },
-        );
     }
-
-    response
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-fn cs6_vsep(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(4.0, 16.0), Sense::hover());
-    ui.painter()
-        .vline(rect.center().x, rect.y_range(), Stroke::new(1.0, CS6_BEVEL_LO));
-    ui.painter().vline(
-        rect.center().x + 1.0,
-        rect.y_range(),
-        Stroke::new(1.0, CS6_LINE_SUBTLE),
-    );
-}
-
-fn cs6_info_row(ui: &mut egui::Ui, key: &str, val: &str) {
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(108.0, 16.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.label(RichText::new(key).size(10.5).color(CS6_TEXT_DIM));
-            },
-        );
-        let display = if val.is_empty() { "-" } else { val };
-        ui.label(
-            RichText::new(display)
-                .monospace()
-                .size(10.5)
-                .color(CS6_TEXT),
-        );
-    });
-}
-
+// ============================================================================
+// Formatting Helpers
+// ============================================================================
 fn short_codec_name(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -3395,15 +4014,14 @@ fn short_codec_name(raw: &str) -> String {
 }
 
 fn choose_ruler_step(duration: f64, width_px: f32) -> f64 {
-    let min_px_per_label = 72.0;
-    let max_labels = (width_px / min_px_per_label).max(2.0) as f64;
-    let raw_step = duration / max_labels;
-    const NICE_STEPS: &[f64] = &[
+    let max_labels = (width_px / 72.0).max(2.0) as f64;
+    let raw = duration / max_labels;
+    const STEPS: &[f64] = &[
         1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0,
     ];
-    for &step in NICE_STEPS {
-        if step >= raw_step {
-            return step;
+    for &s in STEPS {
+        if s >= raw {
+            return s;
         }
     }
     3600.0
@@ -3412,24 +4030,18 @@ fn choose_ruler_step(duration: f64, width_px: f32) -> f64 {
 fn is_media_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|s| {
-            let low = s.to_ascii_lowercase();
-            MEDIA_EXTENSIONS.contains(&low.as_str())
-        })
+        .map(|s| MEDIA_EXTENSIONS.contains(&s.to_ascii_lowercase().as_str()))
         .unwrap_or(false)
 }
 
 fn is_subtitle_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|s| {
-            let low = s.to_ascii_lowercase();
-            SUBTITLE_EXTENSIONS.contains(&low.as_str())
-        })
+        .map(|s| SUBTITLE_EXTENSIONS.contains(&s.to_ascii_lowercase().as_str()))
         .unwrap_or(false)
 }
 
-pub fn format_time_compact(secs: f64) -> String {
+fn format_time_compact(secs: f64) -> String {
     let total = secs.max(0.0).floor() as u64;
     let h = total / 3600;
     let m = (total % 3600) / 60;
@@ -3441,7 +4053,7 @@ pub fn format_time_compact(secs: f64) -> String {
     }
 }
 
-pub fn format_time_short_ms(secs: f64) -> String {
+fn format_time_short_ms(secs: f64) -> String {
     let clamped = secs.max(0.0);
     let tenths = ((clamped * 10.0).floor() as u64) % 10;
     let total = clamped.floor() as u64;
@@ -3455,7 +4067,7 @@ pub fn format_time_short_ms(secs: f64) -> String {
     }
 }
 
-pub fn format_bitrate(bps: f64) -> String {
+fn format_bitrate(bps: f64) -> String {
     if bps <= 0.0 {
         "-".to_string()
     } else if bps >= 1_000_000.0 {
@@ -3465,7 +4077,7 @@ pub fn format_bitrate(bps: f64) -> String {
     }
 }
 
-pub fn format_bytes(bytes: u64) -> String {
+fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -3478,16 +4090,5 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.0} KB", b / KB)
     } else {
         format!("{} B", bytes)
-    }
-}
-
-fn truncate_text(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push_str("...");
-        out
     }
 }
