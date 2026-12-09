@@ -1153,41 +1153,44 @@ impl HitamApp {
                     .fill(CS6_BAR)
                     .inner_margin(Margin::symmetric(4, 0))
                     .show(ui, |ui| {
-                        ui.set_height(24.0);
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            if cs6_dock_tab(
-                                ui,
-                                &format!("List ({})", self.playlist.len()),
-                                self.right_dock_tab == RightDockTab::Project,
-                            )
-                            .clicked()
-                            {
-                                self.right_dock_tab = RightDockTab::Project;
-                            }
-                            if cs6_dock_tab(
-                                ui,
-                                "Info",
-                                self.right_dock_tab == RightDockTab::Info,
-                            )
-                            .clicked()
-                            {
-                                self.right_dock_tab = RightDockTab::Info;
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("x").size(11.0).color(CS6_TEXT_DIM),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .clicked()
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), 24.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                if cs6_dock_tab(
+                                    ui,
+                                    &format!("List ({})", self.playlist.len()),
+                                    self.right_dock_tab == RightDockTab::Project,
+                                )
+                                .clicked()
                                 {
-                                    self.show_right_dock = false;
+                                    self.right_dock_tab = RightDockTab::Project;
                                 }
-                            });
-                        });
+                                if cs6_dock_tab(
+                                    ui,
+                                    "Info",
+                                    self.right_dock_tab == RightDockTab::Info,
+                                )
+                                .clicked()
+                                {
+                                    self.right_dock_tab = RightDockTab::Info;
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("x").size(11.0).color(CS6_TEXT_DIM),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.show_right_dock = false;
+                                    }
+                                });
+                            },
+                        );
                     });
 
                 Frame::NONE
@@ -1390,7 +1393,17 @@ impl HitamApp {
             .map(|p| p.state.clone())
             .unwrap_or_default();
 
+        let has_trim_status = !matches!(self.trimmer.current_status(), TrimStatus::Idle);
+        let bottom_h = if !self.show_trim {
+            76.0
+        } else if has_trim_status {
+            158.0
+        } else {
+            128.0
+        };
+
         let panel_resp = egui::Panel::bottom("cs6_bottom_dock")
+            .exact_size(bottom_h)
             .show_separator_line(false)
             .frame(
                 Frame::NONE
@@ -1766,8 +1779,11 @@ impl HitamApp {
         let mut action_load_sub = false;
         let mut action_sub_delay: Option<f64> = None;
 
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), 22.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
 
             // Left: Crisp Vector Transport Controls
             let has_prev = self.playlist_index.is_some_and(|i| i > 0);
@@ -2062,8 +2078,11 @@ impl HitamApp {
             .corner_radius(CornerRadius::same(2))
             .inner_margin(Margin::symmetric(8, 5))
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 22.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
 
                     if cs6_btn(ui, "In [B]", false, AE_GOLD)
                         .on_hover_text("Set awal potongan ke posisi saat ini (B / I)")
@@ -2128,7 +2147,7 @@ impl HitamApp {
                     cs6_vsep(ui);
 
                     egui::ComboBox::from_id_salt("cs6_trim_mode_min")
-                        .width(138.0)
+                        .width(116.0)
                         .selected_text(match self.trim_mode {
                             TrimMode::LosslessCopy => "Lossless (Asli)",
                             TrimMode::FrameAccurateMatchBitrate => "Presisi Frame",
