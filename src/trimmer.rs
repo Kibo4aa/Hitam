@@ -21,6 +21,7 @@ pub enum TrimMode {
     FrameAccurateMatchBitrate,
 }
 
+#[allow(dead_code)]
 impl TrimMode {
     pub fn label(&self) -> &'static str {
         match self {
@@ -74,6 +75,7 @@ pub enum TrimStatus {
         elapsed_secs: f64,
         output_size_bytes: u64,
         probe: Option<ProbeSummary>,
+        #[allow(dead_code)]
         mode: TrimMode,
     },
     Failed {

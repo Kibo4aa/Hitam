@@ -40,6 +40,7 @@ pub fn latest_release_api_url() -> String {
 pub struct ReleaseInfo {
     pub tag_name: String,
     pub version: String,
+    #[allow(dead_code)]
     pub title: String,
     pub body: String,
     pub html_url: String,
