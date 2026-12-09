@@ -27,7 +27,7 @@ Pemutar video **open-source**, ringan, cepat, dan minim RAM untuk Windows berbas
 - **Auto-Update Terhubung ke GitHub Releases**:
   - Memeriksa rilis terbaru secara otomatis di latar belakang saat aplikasi dibuka (dan bisa dicek manual lewat menu `•••` → **Cek Pembaruan**).
   - Jika ada versi baru di GitHub, muncul notifikasi beserta changelog + tombol **Unduh & Pasang Update (.msi)** satu klik yang mengunduh installer baru dan langsung memutakhirkan instalasi yang ada.
-- **UI Gelap Minimalis (Auto-Hide HUD)**: Kontrol otomatis sembunyi saat film diputar, Drag & Drop file/folder/subtitle, Playlist otomatis, multi-track Audio & Subtitle + sync delay, kecepatan putar `0.25x–4.0x`, dan Screenshot PNG lossless.
+- **UI Workstation Klasik Bergaya Adobe After Effects CS6**: Panel dock abu-abu grafit berbevel 1px (`Composition`, `Project`, `Info`, `Timeline`), menu bar klasik (`File / Footage / Work Area / Window / Help`), readout LCD timecode biru AE, Time Ruler + CTI scrubber + Work Area bar yang bisa digeser penuh, serta track footage biru-baja.
 
 ---
 
@@ -35,21 +35,22 @@ Pemutar video **open-source**, ringan, cepat, dan minim RAM untuk Windows berbas
 | Tombol | Aksi |
 |---|---|
 | `Space` | Play / Pause |
-| `←` / `→` | Mundur / Maju 5 detik (`Shift` = ±1 dtk, `Ctrl` = ±30 dtk) |
-| `,` / `.` | Mundur / Maju 1 frame |
+| `←` / `→` | Mundur / Maju 5 detik (`Shift` = ±1 dtk, `Ctrl` = ±1 frame) |
+| `,` / `.` atau `PgUp` / `PgDn` | Mundur / Maju 1 frame |
+| `B` / `I` | Set Work Area Start (Trim In) |
+| `N` / `O` | Set Work Area End (Trim Out) |
+| `L` | Loop Preview Work Area |
+| `Ctrl+E` | Render / Simpan Trim Lossless |
+| `T` | Buka / Tutup Panel Trim Deck |
 | `↑` / `↓` / Scroll | Volume +5% / -5% |
 | `M` | Mute / Unmute |
 | `[` / `]` / `Backspace` | Kecepatan putar -0.25x / +0.25x / Reset 1.0x |
-| `T` | Buka / Tutup Mode Trim |
-| `I` / `O` | Set Trim In / Out ke posisi saat ini |
-| `L` | Loop Preview rentang Trim |
 | `F` / `F11` / Double-Click | Fullscreen |
-| `P` | Buka / Tutup Playlist |
-| `Tab` | Overlay Info Codec & Bitrate |
+| `P` / `Tab` | Panel Project (Playlist) / Panel Info & Specs |
 | `S` / `Z` / `X` | Toggle Subtitle / Delay Subtitle -0.1s / +0.1s |
 | `R` | Putar video 90° |
-| `F12` | Screenshot PNG (lossless) |
-| `Ctrl+O` / `Ctrl+U` | Buka File / Buka URL Stream |
+| `F12` | Snapshot PNG (lossless) |
+| `Ctrl+O` / `Ctrl+U` | Import Footage (Buka File) / Buka URL Stream |
 | `Ctrl+T` | Always on Top |
 
 ---
