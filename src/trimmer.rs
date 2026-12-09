@@ -1,4 +1,4 @@
-use eframe::egui;
+use crate::player::WakeupSignal;
 use serde::Deserialize;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -129,7 +129,7 @@ impl TrimController {
         self.cancel_flag.store(true, Ordering::Release);
     }
 
-    pub fn start_trim(&self, req: TrimRequest, egui_ctx: egui::Context) {
+    pub fn start_trim(&self, req: TrimRequest, wakeup: Arc<WakeupSignal>) {
         let Some(ffmpeg) = self.ffmpeg_path.clone() else {
             if let Ok(mut s) = self.status.lock() {
                 *s = TrimStatus::Failed {
@@ -195,7 +195,7 @@ impl TrimController {
                             error: format!("Gagal menjalankan ffmpeg: {}", e),
                         };
                     }
-                    egui_ctx.request_repaint();
+                    wakeup.notify();
                     return;
                 }
             };
@@ -229,7 +229,7 @@ impl TrimController {
                         if let Ok(mut s) = status_arc.lock() {
                             *s = TrimStatus::Cancelled;
                         }
-                        egui_ctx.request_repaint();
+                        wakeup.notify();
                         return;
                     }
 
@@ -254,7 +254,7 @@ impl TrimController {
                                 elapsed_secs: started_at.elapsed().as_secs_f64(),
                             };
                         }
-                        egui_ctx.request_repaint();
+                        wakeup.notify();
                     }
                 }
             }
@@ -269,7 +269,7 @@ impl TrimController {
                 if let Ok(mut s) = status_arc.lock() {
                     *s = TrimStatus::Cancelled;
                 }
-                egui_ctx.request_repaint();
+                wakeup.notify();
                 return;
             }
 
@@ -313,7 +313,7 @@ impl TrimController {
                 }
             }
 
-            egui_ctx.request_repaint();
+            wakeup.notify();
         });
     }
 }

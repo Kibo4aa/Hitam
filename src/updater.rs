@@ -1,4 +1,4 @@
-use eframe::egui;
+use crate::player::WakeupSignal;
 use serde::Deserialize;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -59,11 +59,13 @@ pub enum UpdateState {
     },
     UpdateAvailable(ReleaseInfo),
     Downloading {
+        #[allow(dead_code)]
         release: ReleaseInfo,
         downloaded: u64,
         total: u64,
     },
     ReadyToInstall {
+        #[allow(dead_code)]
         release: ReleaseInfo,
         msi_path: PathBuf,
     },
@@ -104,14 +106,14 @@ impl UpdateController {
         self.cancel_download.store(true, Ordering::Release);
     }
 
-    pub fn check_for_updates(&self, manual: bool, egui_ctx: egui::Context) {
+    pub fn check_for_updates(&self, manual: bool, wakeup: Arc<WakeupSignal>) {
         if self.is_busy() {
             return;
         }
         if let Ok(mut st) = self.state.lock() {
             *st = UpdateState::Checking;
         }
-        egui_ctx.request_repaint();
+        wakeup.notify();
 
         let state_arc = Arc::clone(&self.state);
         std::thread::spawn(move || {
@@ -153,11 +155,11 @@ impl UpdateController {
                 }
             }
 
-            egui_ctx.request_repaint();
+            wakeup.notify();
         });
     }
 
-    pub fn download_msi(&self, release: ReleaseInfo, egui_ctx: egui::Context) {
+    pub fn download_msi(&self, release: ReleaseInfo, wakeup: Arc<WakeupSignal>) {
         let Some(url) = release.msi_download_url.clone() else {
             open_url_in_browser(&release.html_url);
             return;
@@ -175,7 +177,7 @@ impl UpdateController {
                 total: total_hint,
             };
         }
-        egui_ctx.request_repaint();
+        wakeup.notify();
 
         std::thread::spawn(move || {
             let file_name = release
@@ -185,7 +187,7 @@ impl UpdateController {
             let update_dir = std::env::temp_dir().join("Hitam-Update");
             if let Err(e) = std::fs::create_dir_all(&update_dir) {
                 set_error(&state_arc, format!("Gagal membuat folder sementara: {}", e), true);
-                egui_ctx.request_repaint();
+                wakeup.notify();
                 return;
             }
             let final_path = update_dir.join(&file_name);
@@ -201,7 +203,7 @@ impl UpdateController {
                 Ok(r) => r,
                 Err(e) => {
                     set_error(&state_arc, format!("Gagal mengunduh update: {}", e), true);
-                    egui_ctx.request_repaint();
+                    wakeup.notify();
                     return;
                 }
             };
@@ -212,7 +214,7 @@ impl UpdateController {
                 Ok(f) => f,
                 Err(e) => {
                     set_error(&state_arc, format!("Gagal menyimpan file MSI: {}", e), true);
-                    egui_ctx.request_repaint();
+                    wakeup.notify();
                     return;
                 }
             };
@@ -228,7 +230,7 @@ impl UpdateController {
                     if let Ok(mut st) = state_arc.lock() {
                         *st = UpdateState::UpdateAvailable(release);
                     }
-                    egui_ctx.request_repaint();
+                    wakeup.notify();
                     return;
                 }
 
@@ -239,7 +241,7 @@ impl UpdateController {
                             drop(file);
                             let _ = std::fs::remove_file(&part_path);
                             set_error(&state_arc, format!("Gagal menulis file MSI: {}", e), true);
-                            egui_ctx.request_repaint();
+                            wakeup.notify();
                             return;
                         }
                         downloaded += n as u64;
@@ -252,14 +254,14 @@ impl UpdateController {
                                     total: content_len.max(downloaded),
                                 };
                             }
-                            egui_ctx.request_repaint();
+                            wakeup.notify();
                         }
                     }
                     Err(e) => {
                         drop(file);
                         let _ = std::fs::remove_file(&part_path);
                         set_error(&state_arc, format!("Koneksi terputus saat mengunduh: {}", e), true);
-                        egui_ctx.request_repaint();
+                        wakeup.notify();
                         return;
                     }
                 }
@@ -271,7 +273,7 @@ impl UpdateController {
             let _ = std::fs::remove_file(&final_path);
             if let Err(e) = std::fs::rename(&part_path, &final_path) {
                 set_error(&state_arc, format!("Gagal menyiapkan file MSI: {}", e), true);
-                egui_ctx.request_repaint();
+                wakeup.notify();
                 return;
             }
 
@@ -281,7 +283,7 @@ impl UpdateController {
                     msi_path: final_path,
                 };
             }
-            egui_ctx.request_repaint();
+            wakeup.notify();
         });
     }
 }
