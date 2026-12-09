@@ -1,0 +1,42 @@
+name: Release Windows MSI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-msi:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Download official libmpv-2.dll
+        shell: pwsh
+        run: .\scripts\fetch-libmpv.ps1
+
+      - name: Run unit tests
+        shell: pwsh
+        run: cargo test --bins -- --skip end_to_end_lossless_trim
+
+      - name: Build Hitam release binary & MSI installer
+        shell: pwsh
+        run: .\scripts\build-msi.ps1
+
+      - name: Publish GitHub Release with MSI
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Hitam-*-x64.msi
+          generate_release_notes: true
