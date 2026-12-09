@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="Hitam"
+    Language="1033"
+    Version="$(var.Version)"
+    Manufacturer="Kibo4aa"
+    UpgradeCode="8C9E5B14-7A2F-4D8B-9E31-6F4C2A8D1E55">
+
+    <Package
+      InstallerVersion="500"
+      Compressed="yes"
+      InstallScope="perMachine"
+      Platform="x64"
+      Description="Hitam - Multi-Format Video Player &amp; Lossless Trimmer"
+      Comments="Open-source Rust + libmpv + egui video player" />
+
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="Versi Hitam yang lebih baru sudah terpasang di PC ini." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="HitamIcon.ico" SourceFile="assets\hitam.ico" />
+    <Property Id="ARPPRODUCTICON" Value="HitamIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Kibo4aa/Hitam" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Kibo4aa/Hitam/issues" />
+    <WixVariable Id="WixUILicenseRtf" Value="assets\license.rtf" />
+
+    <UIRef Id="WixUI_Minimal" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="Hitam" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="HitamProgramMenuDir" Name="Hitam" />
+      </Directory>
+      <Directory Id="DesktopFolder" Name="Desktop" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="HitamExeComponent" Guid="A14C62F3-3D89-4E51-B712-90F4E2D13B66">
+        <File
+          Id="HitamExeFile"
+          Name="hitam.exe"
+          Source="$(var.BinDir)\hitam.exe"
+          KeyPath="yes" />
+
+        <!-- Windows App Paths -->
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\hitam.exe">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]hitam.exe" />
+          <RegistryValue Name="Path" Type="string" Value="[INSTALLFOLDER]" />
+        </RegistryKey>
+
+        <!-- Register for Windows "Open With" context menu -->
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Applications\hitam.exe">
+          <RegistryValue Name="FriendlyAppName" Type="string" Value="Hitam Video Player" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Applications\hitam.exe\DefaultIcon">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]hitam.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Applications\hitam.exe\shell\open\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]hitam.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Applications\hitam.exe\SupportedTypes">
+          <RegistryValue Name=".mp4" Type="string" Value="" />
+          <RegistryValue Name=".mkv" Type="string" Value="" />
+          <RegistryValue Name=".avi" Type="string" Value="" />
+          <RegistryValue Name=".mov" Type="string" Value="" />
+          <RegistryValue Name=".webm" Type="string" Value="" />
+          <RegistryValue Name=".flv" Type="string" Value="" />
+          <RegistryValue Name=".wmv" Type="string" Value="" />
+          <RegistryValue Name=".m4v" Type="string" Value="" />
+          <RegistryValue Name=".ts" Type="string" Value="" />
+          <RegistryValue Name=".m2ts" Type="string" Value="" />
+          <RegistryValue Name=".mp3" Type="string" Value="" />
+          <RegistryValue Name=".flac" Type="string" Value="" />
+        </RegistryKey>
+      </Component>
+
+      <Component Id="LibMpvDllComponent" Guid="D29E44A1-8B03-41C9-A65E-53F01C9B7D12">
+        <File
+          Id="LibMpvDllFile"
+          Name="libmpv-2.dll"
+          Source="$(var.MpvDll)"
+          KeyPath="yes" />
+      </Component>
+
+      <Component Id="DocsComponent" Guid="5F3B8E20-6C47-4A9D-81E4-27B9D3A0F488">
+        <File Id="LicenseFile" Name="LICENSE" Source="LICENSE" KeyPath="yes" />
+        <File Id="ReadmeFile" Name="README.md" Source="README.md" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="HitamProgramMenuDir">
+      <Component Id="StartMenuShortcutComponent" Guid="F81D2B93-4A56-47E2-9C10-6E3B7D8A1F44">
+        <Shortcut
+          Id="StartMenuShortcut"
+          Name="Hitam"
+          Description="Hitam - Multi-Format Video Player &amp; Lossless Trimmer"
+          Target="[INSTALLFOLDER]hitam.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="HitamIcon.ico" />
+        <RemoveFolder Id="RemoveHitamProgramMenuDir" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Kibo4aa\Hitam"
+          Name="StartMenuInstalled"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcutComponent" Guid="C47E91A5-2D18-4F6B-B023-8A6D4C2E9F77">
+        <Shortcut
+          Id="DesktopShortcut"
+          Name="Hitam"
+          Description="Hitam - Multi-Format Video Player &amp; Lossless Trimmer"
+          Target="[INSTALLFOLDER]hitam.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="HitamIcon.ico" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Kibo4aa\Hitam"
+          Name="DesktopShortcutInstalled"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="Hitam Video Player" Level="1">
+      <ComponentRef Id="HitamExeComponent" />
+      <ComponentRef Id="LibMpvDllComponent" />
+      <ComponentRef Id="DocsComponent" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+      <ComponentRef Id="DesktopShortcutComponent" />
+    </Feature>
+  </Product>
+</Wix>

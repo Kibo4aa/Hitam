@@ -1,0 +1,9 @@
+/target
+/dist
+/tools
+/libs
+*.msi
+*.wixobj
+*.wixpdb
+*.log
+*.tmp
