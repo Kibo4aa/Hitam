@@ -15,11 +15,18 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey, RegCreateKeyW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use windows_sys::Win32::UI::Shell::{
+    DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
+    SHChangeNotify, ShellExecuteW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_APP_MPV_WAKEUP: u32 = WM_APP + 1;
@@ -2478,6 +2485,8 @@ impl App {
                 (0, "", true, false),
                 (3, "Auto-Hide Panel saat Play", true, self.autohide_in_window),
                 (4, "Always on Top\tCtrl+T", true, self.always_on_top),
+                (0, "", true, false),
+                (5, "Jadikan Pemutar Default...", true, false),
             ],
         );
         match cmd {
@@ -2497,8 +2506,26 @@ impl App {
                 self.sync_timer();
             }
             4 => self.toggle_always_on_top(),
+            5 => self.open_default_apps_settings(),
             _ => {}
         }
+    }
+
+    fn open_default_apps_settings(&mut self) {
+        let Ok(exe) = std::env::current_exe() else {
+            let _ = shell_open_uri(self.hwnd, "ms-settings:defaultapps");
+            return;
+        };
+        let uri = if is_machine_default_app_registered(&exe) {
+            "ms-settings:defaultapps?registeredAppMachine=Hitam"
+        } else {
+            let _ = register_user_default_app(&exe);
+            "ms-settings:defaultapps?registeredAppUser=Hitam"
+        };
+        if !shell_open_uri(self.hwnd, uri) {
+            let _ = shell_open_uri(self.hwnd, "ms-settings:defaultapps");
+        }
+        self.show_toast("Pilih Hitam di Default Apps Windows");
     }
 
     fn open_help_menu(&mut self) {
@@ -3964,6 +3991,231 @@ unsafe extern "system" fn url_dlg_proc(
         }
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+// ============================================================================
+// Windows Default Apps Registration (HKLM check + HKCU portable fallback)
+// ============================================================================
+fn reg_set_sz(root: HKEY, subkey: &str, value_name: Option<&str>, data: &str) -> bool {
+    let subkey_w = to_wide(subkey);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let status = unsafe { RegCreateKeyW(root, subkey_w.as_ptr(), &mut hkey) };
+    if status != ERROR_SUCCESS {
+        return false;
+    }
+    let name_w = value_name.map(to_wide);
+    let name_ptr = name_w
+        .as_ref()
+        .map_or(std::ptr::null(), |v| v.as_ptr());
+    let data_w = to_wide(data);
+    let cb_data = (data_w.len() * std::mem::size_of::<u16>()) as u32;
+    let set_status = unsafe {
+        RegSetValueExW(
+            hkey,
+            name_ptr,
+            0,
+            REG_SZ,
+            data_w.as_ptr() as *const u8,
+            cb_data,
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    set_status == ERROR_SUCCESS
+}
+
+fn reg_read_sz(root: HKEY, subkey: &str, value_name: Option<&str>) -> Option<String> {
+    let subkey_w = to_wide(subkey);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let status = unsafe { RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let name_w = value_name.map(to_wide);
+    let name_ptr = name_w
+        .as_ref()
+        .map_or(std::ptr::null(), |v| v.as_ptr());
+    let mut val_type: u32 = 0;
+    let mut cb_data: u32 = 0;
+    let q1 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name_ptr,
+            std::ptr::null_mut(),
+            &mut val_type,
+            std::ptr::null_mut(),
+            &mut cb_data,
+        )
+    };
+    if q1 != ERROR_SUCCESS || cb_data == 0 {
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        return None;
+    }
+    let mut buf = vec![0u16; (cb_data as usize).div_ceil(2)];
+    let mut cb_read = (buf.len() * 2) as u32;
+    let q2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name_ptr,
+            std::ptr::null_mut(),
+            &mut val_type,
+            buf.as_mut_ptr() as *mut u8,
+            &mut cb_read,
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    if q2 != ERROR_SUCCESS {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16(&buf[..end]).ok()
+}
+
+fn is_machine_default_app_registered(exe_path: &Path) -> bool {
+    let Some(caps) = reg_read_sz(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\RegisteredApplications",
+        Some("Hitam"),
+    ) else {
+        return false;
+    };
+    if caps.trim().is_empty() {
+        return false;
+    }
+    let Some(cmd) = reg_read_sz(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Classes\Hitam.Media\shell\open\command",
+        None,
+    ) else {
+        return false;
+    };
+    let exe_low = exe_path.to_string_lossy().to_ascii_lowercase();
+    cmd.to_ascii_lowercase().contains(&exe_low)
+}
+
+fn register_user_default_app(exe_path: &Path) -> bool {
+    let exe_str = exe_path.to_string_lossy();
+    let icon = format!("{},0", exe_str);
+    let open_cmd = format!("\"{}\" \"%1\"", exe_str);
+
+    let mut ok = true;
+    ok &= reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Classes\Hitam.Media",
+        None,
+        "Hitam Media File",
+    );
+    ok &= reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Classes\Hitam.Media",
+        Some("FriendlyTypeName"),
+        "Hitam Media File",
+    );
+    ok &= reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Classes\Hitam.Media\DefaultIcon",
+        None,
+        &icon,
+    );
+    ok &= reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Classes\Hitam.Media\shell\open",
+        None,
+        "Putar dengan Hitam",
+    );
+    ok &= reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Classes\Hitam.Media\shell\open\command",
+        None,
+        &open_cmd,
+    );
+
+    ok &= reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Kibo4aa\Hitam\Capabilities",
+        Some("ApplicationName"),
+        "Hitam",
+    );
+    ok &= reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Kibo4aa\Hitam\Capabilities",
+        Some("ApplicationDescription"),
+        "Lightweight Multi-Format Video Player & Lossless Trimmer",
+    );
+    ok &= reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Kibo4aa\Hitam\Capabilities",
+        Some("ApplicationIcon"),
+        &icon,
+    );
+
+    for ext in MEDIA_EXTENSIONS {
+        let dot_ext = format!(".{}", ext);
+        ok &= reg_set_sz(
+            HKEY_CURRENT_USER,
+            r"Software\Kibo4aa\Hitam\Capabilities\FileAssociations",
+            Some(&dot_ext),
+            "Hitam.Media",
+        );
+        let owp_key = format!(r"Software\Classes\{}\OpenWithProgids", dot_ext);
+        let _ = reg_set_sz(HKEY_CURRENT_USER, &owp_key, Some("Hitam.Media"), "");
+    }
+
+    ok &= reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\RegisteredApplications",
+        Some("Hitam"),
+        r"Software\Kibo4aa\Hitam\Capabilities",
+    );
+    let _ = reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Classes\Applications\hitam.exe",
+        Some("FriendlyAppName"),
+        "Hitam",
+    );
+    let _ = reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Classes\Applications\hitam.exe\DefaultIcon",
+        None,
+        &icon,
+    );
+    let _ = reg_set_sz(
+        HKEY_CURRENT_USER,
+        r"Software\Classes\Applications\hitam.exe\shell\open\command",
+        None,
+        &open_cmd,
+    );
+
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    }
+    ok
+}
+
+fn shell_open_uri(hwnd: HWND, uri: &str) -> bool {
+    let op = to_wide("open");
+    let target = to_wide(uri);
+    let res = unsafe {
+        ShellExecuteW(
+            hwnd,
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (res as isize) > 32
 }
 
 // ============================================================================

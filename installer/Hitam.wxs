@@ -14,7 +14,7 @@
       InstallScope="perMachine"
       Platform="x64"
       Description="Hitam - Multi-Format Video Player &amp; Lossless Trimmer"
-      Comments="Open-source Rust + libmpv + egui video player" />
+      Comments="Open-source Rust + Native Win32 + libmpv D3D11 video player" />
 
     <MajorUpgrade
       AllowSameVersionUpgrades="yes"
@@ -54,9 +54,87 @@
           <RegistryValue Name="Path" Type="string" Value="[INSTALLFOLDER]" />
         </RegistryKey>
 
-        <!-- Register for Windows "Open With" context menu -->
+        <!-- Official ProgID for Windows Default Apps & Open With -->
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Hitam.Media">
+          <RegistryValue Type="string" Value="Hitam Media File" />
+          <RegistryValue Name="FriendlyTypeName" Type="string" Value="Hitam Media File" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Hitam.Media\DefaultIcon">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]hitam.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Hitam.Media\shell\open">
+          <RegistryValue Type="string" Value="Putar dengan Hitam" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Hitam.Media\shell\open\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]hitam.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+
+        <!-- Register Hitam in Windows Settings -> Apps -> Default apps -->
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Kibo4aa\Hitam\Capabilities">
+          <RegistryValue Name="ApplicationName" Type="string" Value="Hitam" />
+          <RegistryValue Name="ApplicationDescription" Type="string" Value="Lightweight Multi-Format Video Player &amp; Lossless Trimmer" />
+          <RegistryValue Name="ApplicationIcon" Type="string" Value="[INSTALLFOLDER]hitam.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Kibo4aa\Hitam\Capabilities\FileAssociations">
+          <RegistryValue Name=".mp4" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".mkv" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".avi" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".mov" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".webm" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".flv" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".wmv" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".m4v" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".ts" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".m2ts" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".mts" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".mpg" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".mpeg" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".3gp" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".ogv" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".vob" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".asf" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".rmvb" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".divx" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".f4v" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".mp3" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".flac" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".wav" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".ogg" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".opus" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".aac" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".m4a" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".wma" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".alac" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".aiff" Type="string" Value="Hitam.Media" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\RegisteredApplications">
+          <RegistryValue Name="Hitam" Type="string" Value="SOFTWARE\Kibo4aa\Hitam\Capabilities" />
+        </RegistryKey>
+
+        <!-- Register OpenWithProgids so Hitam appears immediately in Explorer Open With -->
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.mp4\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.mkv\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.avi\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.mov\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.webm\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.flv\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.wmv\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.m4v\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.ts\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.m2ts\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.mpg\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.mpeg\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.3gp\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.ogv\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.mp3\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.flac\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.wav\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.opus\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.m4a\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+
+        <!-- Applications entry for legacy Open With dialog -->
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Applications\hitam.exe">
-          <RegistryValue Name="FriendlyAppName" Type="string" Value="Hitam Video Player" />
+          <RegistryValue Name="FriendlyAppName" Type="string" Value="Hitam" />
         </RegistryKey>
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Applications\hitam.exe\DefaultIcon">
           <RegistryValue Type="string" Value="[INSTALLFOLDER]hitam.exe,0" />
