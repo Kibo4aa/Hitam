@@ -5,7 +5,7 @@
 
 Pemutar video **open-source**, super ringan, startup instan, dan minim RAM untuk Windows berbasis **Rust + Native Win32 + `libmpv` Direct3D 11 Zero-Copy (`d3d11va`)**, lengkap dengan fitur **Trim Lossless** (menjaga bitrate & resolusi asli tanpa re-encode), UI ultra-minimalis bergaya **Adobe After Effects CS6**, serta **auto-update langsung dari GitHub Releases**.
 
-### Performa Ringan (v0.3.0 Native Win32 + D3D11)
+### Performa Ringan (Native Win32 + D3D11)
 - **Ukuran `hitam.exe`:** ~1.5 MB (tanpa Electron, tanpa WebView, tanpa OpenGL/CUDA overhead)
 - **Startup instan:** ~60 ms buka jendela (`libmpv` dimuat secara *lazy* saat file dibuka)
 - **RAM Idle:** ~4.6 MB Private Working Set
@@ -16,7 +16,8 @@ Pemutar video **open-source**, super ringan, startup instan, dan minim RAM untuk
 ## Unduh & Pasang (Windows MSI)
 1. Buka halaman **[Releases](https://github.com/Kibo4aa/Hitam/releases/latest)**.
 2. Unduh **`Hitam-<versi>-x64.msi`** lalu klik ganda untuk memasang.
-3. Installer MSI otomatis memasang `hitam.exe` + `libmpv-2.dll`, membuat pintasan Start Menu & Desktop, dan mendaftarkan **Hitam** ke menu Windows *Open with*.
+3. Installer MSI otomatis memasang `hitam.exe` + `libmpv-2.dll`, membuat pintasan Start Menu & Desktop, dan mendaftarkan **Hitam** secara resmi ke **Windows Settings → Apps → Default apps** serta menu *Open with*.
+4. Untuk menjadikan Hitam sebagai pemutar video utama Windows, buka menu **`Video` → `Jadikan Pemutar Default...`** di dalam aplikasi (langsung membuka halaman Hitam di Windows Default Apps).
 
 > **Catatan Fitur Trim Lossless:** Hitam otomatis mendeteksi `ffmpeg.exe` & `ffprobe.exe` yang sudah terpasang di PC Anda (`PATH`, WinGet, Shutter Encoder, dll.), atau Anda cukup menaruh `ffmpeg.exe` di folder instalasi Hitam.
 
@@ -24,16 +25,16 @@ Pemutar video **open-source**, super ringan, startup instan, dan minim RAM untuk
 
 ## Fitur Utama
 - **Multi-format lengkap (`libmpv`)**: MP4, MKV, AVI, MOV, WebM, FLV, WMV, TS/M2TS, HEVC/H.265, AV1, VP9, FLAC, Opus, subtitle `.srt`/`.ass` (termasuk styled anime subs), 4K/HDR, dan URL stream.
-- **Hardware Decoding (`hwdec=auto-safe`)**: Memanfaatkan GPU Windows (D3D11VA/DXVA2/NVDEC) agar CPU tetap adem dan hemat memori.
+- **Hardware Decoding (`d3d11va` Zero-Copy)**: Memanfaatkan GPU Direct3D 11 Direct Flip agar CPU tetap sangat rendah (~0.4%) dan hemat memori tanpa stutter.
 - **Trim Lossless (`-c copy`)**:
-  - Timeline interaktif dengan handle **In (`[`)** dan **Out (`]`)** yang bisa digeser sambil melihat preview frame langsung.
+  - Timeline interaktif dengan handle **In (`B`)** dan **Out (`N`)** yang bisa digeser sambil melihat preview frame langsung.
   - Mode default **Lossless Copy (`-c copy`)** — instan tanpa re-encode, **100% bitrate, resolusi, codec, audio, subtitle, dan font MKV asli terjaga**.
   - Mode opsional **Presisi Frame** — potong tepat di luar keyframe sambil mempertahankan resolusi asli & menyamakan bitrate sumber.
   - **Loop Preview Trim (`L`)** & verifikasi otomatis resolusi/bitrate hasil potongan melalui `ffprobe`.
 - **Auto-Update Terhubung ke GitHub Releases**:
-  - Memeriksa rilis terbaru secara otomatis di latar belakang saat aplikasi dibuka (dan bisa dicek manual lewat menu `•••` → **Cek Pembaruan**).
+  - Memeriksa rilis terbaru secara otomatis di latar belakang saat aplikasi dibuka (dan bisa dicek manual lewat menu **`Help` → `Cek Update GitHub`**).
   - Jika ada versi baru di GitHub, muncul notifikasi beserta changelog + tombol **Unduh & Pasang Update (.msi)** satu klik yang mengunduh installer baru dan langsung memutakhirkan instalasi yang ada.
-- **UI Workstation Klasik Bergaya Adobe After Effects CS6**: Panel dock abu-abu grafit berbevel 1px (`Composition`, `Project`, `Info`, `Timeline`), menu bar klasik (`File / Footage / Work Area / Window / Help`), readout LCD timecode biru AE, Time Ruler + CTI scrubber + Work Area bar yang bisa digeser penuh, serta track footage biru-baja.
+- **UI Ultra-Minimalis Bergaya Adobe After Effects CS6**: Panel grafit gelap berbevel 1px, menu bar ringkas (`File / Video / Help`), readout LCD timecode biru AE, Time Ruler + CTI scrubber + Work Area bar yang bisa digeser penuh, serta dock `List` & `Info` yang dapat ditutup agar area video lega.
 
 ---
 
