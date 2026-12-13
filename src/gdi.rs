@@ -48,6 +48,7 @@ pub enum VecIcon {
     Muted,
     Trim,
     Fullscreen,
+    Loop,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -444,6 +445,25 @@ pub fn draw_vec_icon(hdc: HDC, cx: i32, cy: i32, icon: VecIcon, col: u32) {
             fill_rect(hdc, IRect::new(cx + 3, cy - 4, 2, 9), col);
             fill_rect(hdc, IRect::new(cx + 1, cy - 4, 4, 1), col);
             fill_rect(hdc, IRect::new(cx + 1, cy + 4, 4, 1), col);
+        }
+        VecIcon::Loop => {
+            // Two arrows chasing each other: top one points right, bottom one points left
+            hline(hdc, cx - 5, cx + 2, cy - 3, col);
+            vline(hdc, cx - 5, cy - 3, cy + 1, col);
+            let right = [
+                POINT { x: cx + 2, y: cy - 5 },
+                POINT { x: cx + 2, y: cy - 1 },
+                POINT { x: cx + 5, y: cy - 3 },
+            ];
+            fill_poly(hdc, &right, col, Some(col));
+            hline(hdc, cx - 1, cx + 6, cy + 3, col);
+            vline(hdc, cx + 5, cy, cy + 4, col);
+            let left = [
+                POINT { x: cx - 2, y: cy + 1 },
+                POINT { x: cx - 2, y: cy + 5 },
+                POINT { x: cx - 5, y: cy + 3 },
+            ];
+            fill_poly(hdc, &left, col, Some(col));
         }
         VecIcon::Fullscreen => {
             let d = 5;

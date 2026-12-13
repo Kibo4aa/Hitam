@@ -92,6 +92,7 @@ enum HitId {
     PlayPause,
     FrameFwd,
     Next,
+    Loop,
     Mute,
     VolumeTrack,
     SpeedMenu,
@@ -211,6 +212,7 @@ pub struct App {
     trim_mode: TrimMode,
     trim_include_subs: bool,
     trim_loop_preview: bool,
+    loop_video: bool,
 
     // Input & hover
     drag_mode: DragMode,
@@ -456,6 +458,7 @@ impl App {
         if let Some(p) = self.player.as_mut() {
             p.load_file(&path);
         }
+        self.sync_loop();
         self.last_interaction = Instant::now();
         self.recompute_layout();
         self.update_video_hwnd_bounds();
@@ -480,6 +483,7 @@ impl App {
         if let Some(p) = self.player.as_mut() {
             p.load_url(trimmed);
         }
+        self.sync_loop();
         self.last_interaction = Instant::now();
         self.recompute_layout();
         self.update_video_hwnd_bounds();
@@ -1097,6 +1101,8 @@ impl App {
             l.hits.push((IRect::new(x, y, bw, row_h), HitId::FrameFwd));
             x += bw + gap;
             l.hits.push((IRect::new(x, y, bw, row_h), HitId::Next));
+            x += bw + gap;
+            l.hits.push((IRect::new(x, y, bw, row_h), HitId::Loop));
 
             // Right side of transport row
             let mut rx = w - pad_x;
@@ -1751,6 +1757,7 @@ impl App {
             ),
             (HitId::FrameFwd, VecIcon::FrameFwd, false, loaded, AE_BLUE),
             (HitId::Next, VecIcon::Next, false, has_next, AE_BLUE),
+            (HitId::Loop, VecIcon::Loop, self.loop_video, true, AE_GOLD),
         ] {
             if let Some(r) = l.rect_of(id) {
                 let hov = self.hover_id == id && enabled;
@@ -1769,7 +1776,7 @@ impl App {
         }
 
         // Sunken AE CS6 Blue LCD Timecode
-        if let Some(next_r) = l.rect_of(HitId::Next) {
+        if let Some(next_r) = l.rect_of(HitId::Loop) {
             let lcd_x = next_r.right() + self.s(8);
             let lcd_w = self.s(66);
             let lcd_r = IRect::new(lcd_x, next_r.y, lcd_w, next_r.h);
@@ -2450,6 +2457,28 @@ impl App {
         }
     }
 
+    /// The video repeats unless the Trim panel is in charge of playback.
+    fn sync_loop(&mut self) {
+        let on = self.loop_video && !self.show_trim && !self.trim_loop_preview;
+        if let Some(p) = self.player.as_mut() {
+            p.set_loop(on);
+        }
+    }
+
+    fn toggle_loop_video(&mut self) {
+        self.loop_video = !self.loop_video;
+        crate::settings::set_loop_video(self.loop_video);
+        self.sync_loop();
+        // A video that already stopped on its last frame starts over right away
+        if let Some(p) = self.player.as_mut() {
+            if self.loop_video && !self.show_trim && p.state.eof_reached {
+                p.seek_absolute(0.0);
+                p.set_pause(false);
+            }
+        }
+        self.show_toast(if self.loop_video { "Loop on" } else { "Loop off" });
+    }
+
     fn open_video_menu(&mut self) {
         let loaded = self.state().is_loaded;
         let rot_lbl = format!("Rotate 90° ({}°)\tR", self.state().video_rotate);
@@ -2457,6 +2486,7 @@ impl App {
         let cmd = self.show_popup_menu(
             HitId::MenuVideo,
             &[
+                (6, "Loop Video\tL", true, self.loop_video),
                 (1, &rot_lbl, loaded, false),
                 (2, "Hardware Decode (D3D11VA)", loaded, hw_on),
                 (0, "", true, false),
@@ -2484,6 +2514,7 @@ impl App {
             }
             4 => self.toggle_always_on_top(),
             5 => self.open_default_apps_settings(),
+            6 => self.toggle_loop_video(),
             _ => {}
         }
     }
@@ -2518,7 +2549,7 @@ impl App {
         );
         match cmd {
             1 => {
-                let text = "Space: Play / Pause\nLeft / Right: Seek 5s (Shift = 1s)\n, / . or PgUp / PgDn: Previous / Next Frame\nB / N (or I / O): Set Trim In / Out\nT / L: Toggle Trim / Loop Work Area\nCtrl+E: Save Lossless Trim\nUp / Down / Scroll: Volume (M = Mute)\n[ / ] / Backspace: Playback Speed\nS / Z / X: Subtitle / Delay\nP / Tab / F: List / Info / Fullscreen\nF12 / R: PNG Snapshot / Rotate 90°\nCtrl+O / Ctrl+U / Ctrl+T: File / URL / Always on Top\n\nImages: Left / Right = previous / next, C = crop (Enter = apply),\nR = rotate, H / V = flip, 0 / 1 = fit / 100%, Ctrl+Z = undo, Ctrl+S = save";
+                let text = "Space: Play / Pause\nLeft / Right: Seek 5s (Shift = 1s)\n, / . or PgUp / PgDn: Previous / Next Frame\nB / N (or I / O): Set Trim In / Out\nT: Trim panel\nL: Loop video (Trim open: loop the In-Out range)\nCtrl+E: Save Lossless Trim\nUp / Down / Scroll: Volume (M = Mute)\n[ / ] / Backspace: Playback Speed\nS / Z / X: Subtitle / Delay\nP / Tab / F: List / Info / Fullscreen\nF12 / R: PNG Snapshot / Rotate 90°\nCtrl+O / Ctrl+U / Ctrl+T: File / URL / Always on Top\n\nImages: Left / Right = previous / next, C = crop (Enter = apply),\nR = rotate, H / V = flip, 0 / 1 = fit / 100%, Ctrl+Z = undo, Ctrl+S = save";
                 let wt = to_wide(text);
                 let wc = to_wide("Keyboard Shortcuts — Hitam");
                 unsafe {
@@ -2824,6 +2855,7 @@ impl App {
             }
             HitId::Prev => self.play_prev(),
             HitId::Next => self.play_next(),
+            HitId::Loop => self.toggle_loop_video(),
             HitId::FrameBack => {
                 if let Some(p) = self.player.as_mut() {
                     p.frame_back_step();
@@ -2852,6 +2884,8 @@ impl App {
             HitId::TrimToggle => {
                 if self.state().is_loaded {
                     self.show_trim = !self.show_trim;
+                    // The range preview belongs to the Trim panel
+                    self.trim_loop_preview &= self.show_trim;
                     self.recompute_layout();
                     self.update_video_hwnd_bounds();
                     self.invalidate_all();
@@ -3230,6 +3264,7 @@ impl App {
                 // T
                 if self.state().is_loaded {
                     self.show_trim = !self.show_trim;
+                    self.trim_loop_preview &= self.show_trim;
                     self.recompute_layout();
                     self.update_video_hwnd_bounds();
                     self.invalidate_all();
@@ -3264,8 +3299,10 @@ impl App {
                 }
             }
             0x4C => {
-                // L
-                if self.state().is_loaded {
+                // L: loop the video, or the In-Out range while the Trim panel is open
+                if !self.show_trim {
+                    self.toggle_loop_video();
+                } else if self.state().is_loaded {
                     self.trim_loop_preview = !self.trim_loop_preview;
                     if self.trim_loop_preview {
                         let s = self.trim_start;
@@ -3577,6 +3614,7 @@ pub fn run(initial_file: Option<PathBuf>) {
             trim_mode: TrimMode::LosslessCopy,
             trim_include_subs: true,
             trim_loop_preview: false,
+            loop_video: crate::settings::loop_video(),
             drag_mode: DragMode::None,
             hover_id: HitId::None,
             mouse_pos: (0, 0),
@@ -3725,6 +3763,7 @@ unsafe extern "system" fn main_wnd_proc(
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             app.on_lbutton_down(x, y);
+            app.sync_loop();
             0
         }
         WM_LBUTTONDBLCLK => {
@@ -3771,6 +3810,7 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_KEYDOWN => {
             app.on_key_down((wparam & 0xFFFF) as u16);
+            app.sync_loop();
             0
         }
         WM_DROPFILES => {

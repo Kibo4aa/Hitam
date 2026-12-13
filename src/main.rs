@@ -3,6 +3,7 @@
 mod image_doc;
 mod mpv_ffi;
 mod player;
+mod settings;
 mod trimmer;
 mod updater;
 
