@@ -277,8 +277,9 @@ impl MpvPlayer {
         let _ = api.set_option_str(handle, "screenshot-format", "png");
         let _ = api.set_option_str(handle, "screenshot-png-compression", "6");
 
-        // Ultra-tight demuxer cache to keep memory lower than Windows Media Player
-        let _ = api.set_option_str(handle, "demuxer-max-bytes", "8MiB");
+        // The demuxer reads about a second ahead, so memory follows the bitrate. The byte cap must
+        // still fit that second of a 4K or ProRes file, otherwise audio starves and stutters.
+        let _ = api.set_option_str(handle, "demuxer-max-bytes", "512MiB");
         let _ = api.set_option_str(handle, "demuxer-max-back-bytes", "2MiB");
         let _ = api.set_option_str(handle, "cache-secs", "4");
 
