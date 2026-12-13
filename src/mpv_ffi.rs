@@ -50,6 +50,42 @@ pub struct MpvEventEndFile {
 
 pub type MpvWakeupFn = unsafe extern "C" fn(cb_ctx: *mut c_void);
 
+// Render API (OpenGL), dipakai tampilan Mac/Linux
+#[repr(C)]
+pub struct MpvRenderContext {
+    _private: [u8; 0],
+}
+
+pub const MPV_RENDER_PARAM_INVALID: c_int = 0;
+pub const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
+pub const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+pub const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
+pub const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+pub const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
+pub const MPV_RENDER_UPDATE_FRAME: u64 = 1 << 0;
+
+#[repr(C)]
+pub struct MpvRenderParam {
+    pub param_type: c_int,
+    pub data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct MpvOpenGlInitParams {
+    pub get_proc_address: unsafe extern "C" fn(ctx: *mut c_void, name: *const c_char) -> *mut c_void,
+    pub get_proc_address_ctx: *mut c_void,
+}
+
+#[repr(C)]
+pub struct MpvOpenGlFbo {
+    pub fbo: c_int,
+    pub w: c_int,
+    pub h: c_int,
+    pub internal_format: c_int,
+}
+
+pub type MpvRenderUpdateFn = unsafe extern "C" fn(cb_ctx: *mut c_void);
+
 pub struct MpvApi {
     _lib: Library,
     pub loaded_from: PathBuf,
@@ -102,6 +138,20 @@ pub struct MpvApi {
     ),
     pub mpv_free: unsafe extern "C" fn(data: *mut c_void),
     pub mpv_error_string: unsafe extern "C" fn(error: c_int) -> *const c_char,
+    pub mpv_render_context_create: unsafe extern "C" fn(
+        res: *mut *mut MpvRenderContext,
+        mpv: *mut MpvHandle,
+        params: *mut MpvRenderParam,
+    ) -> c_int,
+    pub mpv_render_context_set_update_callback: unsafe extern "C" fn(
+        ctx: *mut MpvRenderContext,
+        callback: Option<MpvRenderUpdateFn>,
+        callback_ctx: *mut c_void,
+    ),
+    pub mpv_render_context_update: unsafe extern "C" fn(ctx: *mut MpvRenderContext) -> u64,
+    pub mpv_render_context_render:
+        unsafe extern "C" fn(ctx: *mut MpvRenderContext, params: *mut MpvRenderParam) -> c_int,
+    pub mpv_render_context_free: unsafe extern "C" fn(ctx: *mut MpvRenderContext),
 }
 
 unsafe impl Send for MpvApi {}
@@ -109,6 +159,12 @@ unsafe impl Sync for MpvApi {}
 
 impl MpvApi {
     pub fn load() -> Result<Self, String> {
+        // libmpv menolak berjalan bila format angka lokal bukan "C"
+        #[cfg(unix)]
+        unsafe {
+            libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+        }
+
         let candidates = candidate_dll_paths();
         let mut errors = Vec::new();
 
@@ -122,8 +178,16 @@ impl MpvApi {
             }
         }
 
+        let hint = if cfg!(windows) {
+            "Pastikan libmpv-2.dll ada di samping hitam.exe atau di libs/mpv/libmpv-2.dll."
+        } else if cfg!(target_os = "macos") {
+            "Pasang mpv dengan Homebrew: brew install mpv"
+        } else {
+            "Pasang libmpv, contoh di Ubuntu: sudo apt install libmpv2"
+        };
         Err(format!(
-            "Tidak dapat memuat libmpv-2.dll.\nPastikan libmpv-2.dll ada di samping hitam.exe atau di libs/mpv/libmpv-2.dll.\nDetail:\n{}",
+            "Tidak dapat memuat libmpv.\n{}\nDetail:\n{}",
+            hint,
             errors.join("\n")
         ))
     }
@@ -194,6 +258,26 @@ impl MpvApi {
             mpv_error_string: load_sym!(
                 mpv_error_string,
                 unsafe extern "C" fn(c_int) -> *const c_char
+            ),
+            mpv_render_context_create: load_sym!(
+                mpv_render_context_create,
+                unsafe extern "C" fn(*mut *mut MpvRenderContext, *mut MpvHandle, *mut MpvRenderParam) -> c_int
+            ),
+            mpv_render_context_set_update_callback: load_sym!(
+                mpv_render_context_set_update_callback,
+                unsafe extern "C" fn(*mut MpvRenderContext, Option<MpvRenderUpdateFn>, *mut c_void)
+            ),
+            mpv_render_context_update: load_sym!(
+                mpv_render_context_update,
+                unsafe extern "C" fn(*mut MpvRenderContext) -> u64
+            ),
+            mpv_render_context_render: load_sym!(
+                mpv_render_context_render,
+                unsafe extern "C" fn(*mut MpvRenderContext, *mut MpvRenderParam) -> c_int
+            ),
+            mpv_render_context_free: load_sym!(
+                mpv_render_context_free,
+                unsafe extern "C" fn(*mut MpvRenderContext)
             ),
             _lib: lib,
             loaded_from,
@@ -374,17 +458,28 @@ impl MpvApi {
 
 fn candidate_dll_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    let names = ["libmpv-2.dll", "mpv-2.dll"];
+    let names: &[&str] = if cfg!(windows) {
+        &["libmpv-2.dll", "mpv-2.dll"]
+    } else if cfg!(target_os = "macos") {
+        &["libmpv.2.dylib", "libmpv.dylib"]
+    } else {
+        &["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
+    };
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for n in &names {
+            // Di dalam Hitam.app: Contents/MacOS/hitam -> Contents/Frameworks
+            #[cfg(target_os = "macos")]
+            for n in names {
+                paths.push(dir.join("../Frameworks").join(n));
+            }
+            for n in names {
                 paths.push(dir.join(n));
                 paths.push(dir.join("libs").join("mpv").join(n));
             }
             if let Some(target_dir) = dir.parent() {
                 if let Some(project_root) = target_dir.parent() {
-                    for n in &names {
+                    for n in names {
                         paths.push(project_root.join("libs").join("mpv").join(n));
                         paths.push(project_root.join(n));
                     }
@@ -394,13 +489,19 @@ fn candidate_dll_paths() -> Vec<PathBuf> {
     }
 
     if let Ok(cwd) = std::env::current_dir() {
-        for n in &names {
+        for n in names {
             paths.push(cwd.join("libs").join("mpv").join(n));
             paths.push(cwd.join(n));
         }
     }
 
-    for n in &names {
+    // Aplikasi GUI di Mac tidak mewarisi PATH/pencarian library Homebrew
+    #[cfg(target_os = "macos")]
+    for n in names {
+        paths.push(Path::new("/opt/homebrew/lib").join(n));
+    }
+
+    for n in names {
         paths.push(Path::new(n).to_path_buf());
     }
 

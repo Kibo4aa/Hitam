@@ -434,6 +434,14 @@ pub fn open_url_in_browser(url: &str) {
             .creation_flags(CREATE_NO_WINDOW);
         let _ = cmd.spawn();
     }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
+    }
 }
 
 #[cfg(test)]

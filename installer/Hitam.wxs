@@ -63,7 +63,7 @@
           <RegistryValue Type="string" Value="[INSTALLFOLDER]hitam.exe,0" />
         </RegistryKey>
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Hitam.Media\shell\open">
-          <RegistryValue Type="string" Value="Putar dengan Hitam" />
+          <RegistryValue Type="string" Value="Buka dengan Hitam" />
         </RegistryKey>
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Hitam.Media\shell\open\command">
           <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]hitam.exe&quot; &quot;%1&quot;" />
@@ -72,7 +72,7 @@
         <!-- Register Hitam in Windows Settings -> Apps -> Default apps -->
         <RegistryKey Root="HKLM" Key="SOFTWARE\Kibo4aa\Hitam\Capabilities">
           <RegistryValue Name="ApplicationName" Type="string" Value="Hitam" />
-          <RegistryValue Name="ApplicationDescription" Type="string" Value="Lightweight Multi-Format Video Player &amp; Lossless Trimmer" />
+          <RegistryValue Name="ApplicationDescription" Type="string" Value="Video Player, Image Viewer &amp; Lossless Trimmer" />
           <RegistryValue Name="ApplicationIcon" Type="string" Value="[INSTALLFOLDER]hitam.exe,0" />
         </RegistryKey>
         <RegistryKey Root="HKLM" Key="SOFTWARE\Kibo4aa\Hitam\Capabilities\FileAssociations">
@@ -106,6 +106,16 @@
           <RegistryValue Name=".wma" Type="string" Value="Hitam.Media" />
           <RegistryValue Name=".alac" Type="string" Value="Hitam.Media" />
           <RegistryValue Name=".aiff" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".png" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".jpg" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".jpeg" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".jfif" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".bmp" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".webp" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".tif" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".tiff" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".ico" Type="string" Value="Hitam.Media" />
+          <RegistryValue Name=".gif" Type="string" Value="Hitam.Media" />
         </RegistryKey>
         <RegistryKey Root="HKLM" Key="SOFTWARE\RegisteredApplications">
           <RegistryValue Name="Hitam" Type="string" Value="SOFTWARE\Kibo4aa\Hitam\Capabilities" />
@@ -131,6 +141,16 @@
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.wav\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.opus\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.m4a\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.png\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.jpg\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.jpeg\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.jfif\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.bmp\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.webp\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.tif\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.tiff\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.ico\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.gif\OpenWithProgids"><RegistryValue Name="Hitam.Media" Type="string" Value="" /></RegistryKey>
 
         <!-- Applications entry for legacy Open With dialog -->
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Applications\hitam.exe">
@@ -155,6 +175,16 @@
           <RegistryValue Name=".m2ts" Type="string" Value="" />
           <RegistryValue Name=".mp3" Type="string" Value="" />
           <RegistryValue Name=".flac" Type="string" Value="" />
+          <RegistryValue Name=".png" Type="string" Value="" />
+          <RegistryValue Name=".jpg" Type="string" Value="" />
+          <RegistryValue Name=".jpeg" Type="string" Value="" />
+          <RegistryValue Name=".jfif" Type="string" Value="" />
+          <RegistryValue Name=".bmp" Type="string" Value="" />
+          <RegistryValue Name=".webp" Type="string" Value="" />
+          <RegistryValue Name=".tif" Type="string" Value="" />
+          <RegistryValue Name=".tiff" Type="string" Value="" />
+          <RegistryValue Name=".ico" Type="string" Value="" />
+          <RegistryValue Name=".gif" Type="string" Value="" />
         </RegistryKey>
       </Component>
 

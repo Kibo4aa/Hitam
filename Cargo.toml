@@ -6,7 +6,26 @@ license = "MIT"
 repository = "https://github.com/Kibo4aa/Hitam"
 description = "Hitam - Ultra-lightweight native Win32 + libmpv Direct3D11 video player with lossless FFmpeg trimming"
 
+[features]
+# Tampilan egui (dipakai Mac & Linux) juga bisa dibuild di Windows untuk pengujian
+egui-ui = ["dep:eframe"]
+
 [dependencies]
+eframe = { version = "0.38.0", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+], optional = true }
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "ico",
+    "jpeg",
+    "png",
+    "tiff",
+    "webp",
+] }
 libloading = "0.9.1"
 rfd = "0.18.0"
 serde = { version = "1", features = ["derive"] }
@@ -15,6 +34,8 @@ ureq = { version = "3.6.0", default-features = false, features = [
     "native-tls",
     "gzip",
 ] }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -28,6 +49,35 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38.0", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Menerima file dari Finder; versinya mengikuti yang sudah dipakai rfd dan eframe
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSResponder",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSEnumerator",
+    "NSString",
+    "NSURL",
+] }
+winit = { version = "0.30", default-features = false }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.34"
