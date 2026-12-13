@@ -1,4 +1,4 @@
-name: Release Windows MSI
+name: Release (Windows, macOS, Linux)
 
 on:
   push:
@@ -40,3 +40,78 @@ jobs:
         with:
           files: dist/Hitam-*-x64.msi
           generate_release_notes: true
+
+  build-macos:
+    needs: build-msi
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install build dependencies
+        run: brew install meson ninja pkgconf ffmpeg libass libplacebo little-cms2 dylibbundler
+
+      - name: Build Hitam.app & DMG
+        run: bash packaging/macos/build-dmg.sh
+
+      - name: Run unit tests
+        run: |
+          mkdir -p libs
+          ln -s "$PWD/dist/Hitam.app/Contents/Frameworks" libs/mpv
+          cargo test --bins -- --skip end_to_end_lossless_trim
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: hitam-macos-arm64
+          path: dist/*.dmg
+
+      - name: Publish DMG to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.dmg
+
+  build-linux:
+    needs: build-msi
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpv-dev libssl-dev pkg-config
+
+      - name: Run unit tests
+        run: cargo test --bins -- --skip end_to_end_lossless_trim
+
+      - name: Build .deb package
+        run: bash packaging/linux/build-deb.sh
+
+      - name: Upload .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: hitam-linux-x64
+          path: dist/*.deb
+
+      - name: Publish .deb to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.deb

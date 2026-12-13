@@ -1,4 +1,5 @@
 use crate::gdi::*;
+use crate::image_doc::{IMAGE_EXTENSIONS, is_image_file};
 use crate::player::{MpvPlayer, PlayerState, WakeupSignal};
 use crate::trimmer::{
     TrimController, TrimMode, TrimRequest, TrimStatus, reveal_in_explorer,
@@ -29,6 +30,9 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+#[path = "ui_image.rs"]
+mod ui_image;
+
 const WM_APP_MPV_WAKEUP: u32 = WM_APP + 1;
 const WM_APP_TRIM_WAKEUP: u32 = WM_APP + 2;
 const WM_APP_UPDATE_WAKEUP: u32 = WM_APP + 3;
@@ -41,7 +45,7 @@ const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "m4v", "ts", "m2ts", "mts", "mpg", "mpeg",
-    "3gp", "ogv", "vob", "asf", "rmvb", "divx", "f4v", "mp3", "flac", "wav", "ogg", "opus", "aac",
+    "3gp", "gif", "ogv", "vob", "asf", "rmvb", "divx", "f4v", "mp3", "flac", "wav", "ogg", "opus", "aac",
     "m4a", "wma", "alac", "aiff",
 ];
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx", "sup", "lrc"];
@@ -108,9 +112,8 @@ enum HitId {
     TrimPlayOut,
     TrimOpenFolder,
     TrimDismiss,
-    // Welcome screen
-    WelcomeOpen,
-    WelcomeUrl,
+    // Toolbar gambar
+    Image(ui_image::ImgBtn),
     // Video surface
     VideoArea,
 }
@@ -180,6 +183,9 @@ pub struct App {
     update_prompted_tag: Option<String>,
     update_feedback_handled: bool,
     update_install_launched: bool,
+
+    // Mode gambar (None = mode video)
+    image: Option<ui_image::ImageView>,
 
     // Playlist
     playlist: Vec<PathBuf>,
@@ -275,8 +281,20 @@ impl App {
         self.invalidate_all();
     }
 
+    /// File yang sedang tampil (gambar atau media lokal).
+    fn current_path(&self) -> Option<PathBuf> {
+        match self.image.as_ref() {
+            Some(v) => Some(v.doc.path.clone()),
+            None => self.state().source_path.clone(),
+        }
+    }
+
     fn sync_window_title(&mut self) {
-        let title = {
+        let title = if let Some(v) = self.image.as_ref() {
+            let name = v.doc.path.file_name().unwrap_or_default().to_string_lossy();
+            let mark = if v.doc.is_dirty() { "* " } else { "" };
+            format!("{}{} — Hitam", mark, name)
+        } else {
             let st = self.state();
             if st.is_loaded && !st.title.is_empty() {
                 format!("{} — Hitam", st.title)
@@ -330,16 +348,8 @@ impl App {
     }
 
     fn open_file_dialog(&mut self) {
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("Buka Video / Audio")
-            .add_filter("Media", MEDIA_EXTENSIONS)
-            .add_filter("Semua File", &["*"]);
-        if let Some(cur) = self
-            .state()
-            .source_path
-            .as_deref()
-            .and_then(|p| p.parent())
-        {
+        let mut dialog = media_dialog("Buka Video / Audio / Gambar");
+        if let Some(cur) = self.current_path().as_deref().and_then(|p| p.parent()) {
             dialog = dialog.set_directory(cur);
         }
         if let Some(files) = dialog.pick_files() {
@@ -356,10 +366,7 @@ impl App {
     }
 
     fn add_files_dialog(&mut self) {
-        let dialog = rfd::FileDialog::new()
-            .set_title("Tambah ke Playlist")
-            .add_filter("Media", MEDIA_EXTENSIONS)
-            .add_filter("Semua File", &["*"]);
+        let dialog = media_dialog("Tambah ke Playlist");
         if let Some(files) = dialog.pick_files() {
             let was_empty = self.playlist.is_empty();
             for f in files {
@@ -426,6 +433,19 @@ impl App {
     }
 
     fn play_path_only(&mut self, path: PathBuf) {
+        if !self.confirm_discard_image() {
+            // Tetap di gambar yang sedang diedit
+            self.playlist_index = self
+                .image
+                .as_ref()
+                .and_then(|v| self.playlist.iter().position(|p| p == &v.doc.path));
+            return;
+        }
+        if is_image_file(&path) {
+            self.open_image(path);
+            return;
+        }
+        self.image = None;
         if !self.ensure_player() {
             return;
         }
@@ -446,9 +466,10 @@ impl App {
 
     fn open_url(&mut self, url: &str) {
         let trimmed = url.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || !self.confirm_discard_image() {
             return;
         }
+        self.image = None;
         if !self.ensure_player() {
             return;
         }
@@ -468,12 +489,18 @@ impl App {
     }
 
     fn populate_playlist_from_folder(&mut self, target: &Path) {
+        // Gambar dijelajahi bersama gambar, media bersama media
+        let wanted: fn(&Path) -> bool = if is_image_file(target) {
+            is_image_file
+        } else {
+            is_media_file
+        };
         let mut items = Vec::new();
         if let Some(parent) = target.parent() {
             if let Ok(entries) = std::fs::read_dir(parent) {
                 for entry in entries.flatten() {
                     let p = entry.path();
-                    if p.is_file() && is_media_file(&p) {
+                    if p.is_file() && wanted(&p) {
                         items.push(p);
                     }
                 }
@@ -800,6 +827,11 @@ impl App {
             return;
         };
         let poll = p.poll_events();
+        if self.image.is_some() {
+            // Event sisa dari video sebelumnya diabaikan
+            p.state.is_loaded = false;
+            return;
+        }
 
         if poll.newly_loaded {
             self.trim_start = 0.0;
@@ -891,6 +923,8 @@ impl App {
         let has_trim_status = !matches!(self.trimmer.current_status(), TrimStatus::Idle);
         let bottom_h = if !show_chrome {
             0
+        } else if self.image.is_some() {
+            self.s(40)
         } else if !self.show_trim {
             self.s(76)
         } else if has_trim_status {
@@ -1009,7 +1043,10 @@ impl App {
         }
 
         // --- Bottom dock hit rects ---
-        if show_chrome && bottom_h > 0 {
+        if self.image.is_some() {
+            let hits = self.image_toolbar(l.bottom_dock);
+            l.hits.extend(hits);
+        } else if show_chrome && bottom_h > 0 {
             let bd = l.bottom_dock;
             let pad_x = self.s(10);
             let mut y = bd.y + self.s(6);
@@ -1192,25 +1229,6 @@ impl App {
             }
         }
 
-        // --- Welcome screen buttons (when no video loaded) ---
-        if !loaded && self.init_error.is_none() {
-            let vr = l.video_rect;
-            let card_w = self.s(360);
-            let card_h = self.s(154);
-            let cx = vr.x + (vr.w - card_w) / 2;
-            let cy = vr.y + (vr.h - card_h) / 2;
-            let by = cy + self.s(74);
-            let bh = self.s(28);
-            let b1_w = self.s(164);
-            let b2_w = self.s(98);
-            let bx = cx + (card_w - (b1_w + self.s(8) + b2_w)) / 2;
-            l.hits.push((IRect::new(bx, by, b1_w, bh), HitId::WelcomeOpen));
-            l.hits.push((
-                IRect::new(bx + b1_w + self.s(8), by, b2_w, bh),
-                HitId::WelcomeUrl,
-            ));
-        }
-
         self.layout = l;
     }
 
@@ -1249,7 +1267,11 @@ impl App {
         };
 
         // Only paint panels intersecting the dirty rect!
-        if !st.is_loaded && overlaps(l.video_rect, dirty) {
+        if self.image.is_some() {
+            if overlaps(l.video_rect, dirty) {
+                self.paint_image(hdc);
+            }
+        } else if !st.is_loaded && overlaps(l.video_rect, dirty) {
             fill_rect(hdc, l.video_rect, CS6_COMP_BG);
             if let Some(ref err) = self.init_error {
                 let box_w = self.s(480).min(l.video_rect.w - 24);
@@ -1270,8 +1292,6 @@ impl App {
                     CS6_TEXT_BRIGHT,
                     DT_CENTER | DT_VCENTER,
                 );
-            } else {
-                self.paint_welcome(hdc);
             }
         } else if overlaps(l.video_rect, dirty) {
             fill_rect(hdc, l.video_rect, CS6_COMP_BG);
@@ -1284,7 +1304,11 @@ impl App {
             self.paint_right_dock(hdc);
         }
         if l.bottom_dock.h > 0 && overlaps(l.bottom_dock, dirty) {
-            self.paint_bottom_dock(hdc);
+            if self.image.is_some() {
+                self.paint_image_toolbar(hdc);
+            } else {
+                self.paint_bottom_dock(hdc);
+            }
         }
 
         if let Some(ref toast) = self.toast {
@@ -1356,7 +1380,21 @@ impl App {
             let sx = help_r.right() + self.s(6);
             draw_cs6_vsep(hdc, sx, (bar.h - self.s(14)) / 2, self.s(14));
 
-            if st.is_loaded {
+            if let Some(text) = self.image_specs() {
+                let max_x = l
+                    .rect_of(HitId::ListBtn)
+                    .map(|r| r.x - self.s(8))
+                    .unwrap_or(bar.right() - self.s(120));
+                let spec_r = IRect::new(sx + self.s(8), bar.y, (max_x - sx - self.s(8)).max(0), bar.h);
+                draw_text(
+                    hdc,
+                    spec_r,
+                    &text,
+                    self.fonts.mono,
+                    CS6_TEXT_DIM,
+                    DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                );
+            } else if st.is_loaded {
                 let info = &st.media_info;
                 let mut parts = Vec::new();
                 if info.width > 0 && info.height > 0 {
@@ -1639,7 +1677,7 @@ impl App {
             RightTab::Info => {
                 let st = self.state();
                 let info = &st.media_info;
-                let rows = [
+                let rows = self.image_info_rows().unwrap_or_else(|| vec![
                     ("File", st.title.clone()),
                     ("Resolusi", info.resolution_label()),
                     ("FPS", format!("{:.2}", info.fps)),
@@ -1653,7 +1691,7 @@ impl App {
                     ("Ukuran", format_bytes(info.file_size.max(0) as u64)),
                     ("Engine", "libmpv D3D11".to_string()),
                     ("Versi", format!("v{}", CURRENT_VERSION)),
-                ];
+                ]);
                 let mut iy = rd.y + tab_h + self.s(10);
                 let rh = self.s(19);
                 let kw = self.s(74);
@@ -2329,72 +2367,6 @@ impl App {
         }
     }
 
-    fn paint_welcome(&self, hdc: HDC) {
-        let vr = self.layout.video_rect;
-        let card_w = self.s(360);
-        let card_h = self.s(154);
-        let card = IRect::new(
-            vr.x + (vr.w - card_w) / 2,
-            vr.y + (vr.h - card_h) / 2,
-            card_w,
-            card_h,
-        );
-        fill_rect(hdc, card, CS6_PANEL);
-        hline(hdc, card.x + 1, card.right() - 1, card.y + 1, CS6_LINE_SUBTLE);
-        stroke_rect(hdc, card, CS6_BEVEL_LO);
-
-        draw_text(
-            hdc,
-            IRect::new(card.x, card.y + self.s(18), card.w, self.s(28)),
-            "HITAM",
-            self.fonts.ui_title,
-            CS6_TEXT_BRIGHT,
-            DT_CENTER | DT_VCENTER,
-        );
-        draw_text(
-            hdc,
-            IRect::new(card.x, card.y + self.s(48), card.w, self.s(18)),
-            "Drop video ke sini atau buka file",
-            self.fonts.ui,
-            CS6_TEXT_DIM,
-            DT_CENTER | DT_VCENTER,
-        );
-
-        if let Some(r) = self.layout.rect_of(HitId::WelcomeOpen) {
-            draw_cs6_accent_button(
-                hdc,
-                r,
-                "Buka File (Ctrl+O)",
-                self.fonts.ui_bold,
-                AE_BLUE,
-                rgb(14, 20, 28),
-                self.hover_id == HitId::WelcomeOpen,
-                true,
-            );
-        }
-        if let Some(r) = self.layout.rect_of(HitId::WelcomeUrl) {
-            draw_cs6_button(
-                hdc,
-                r,
-                "Buka URL",
-                self.fonts.ui,
-                false,
-                self.hover_id == HitId::WelcomeUrl,
-                true,
-                AE_BLUE,
-            );
-        }
-
-        draw_text(
-            hdc,
-            IRect::new(card.x + self.s(8), card.bottom() - self.s(30), card.w - self.s(16), self.s(18)),
-            "Space: Play  |  B / N: Trim In / Out  |  T: Trim  |  F: Fullscreen",
-            self.fonts.mono_small,
-            CS6_TEXT_DIM,
-            DT_CENTER | DT_VCENTER,
-        );
-    }
-
     // ========================================================================
     // Native Win32 Popup Menus (Zero Airspace Conflict Over D3D11 Video!)
     // ========================================================================
@@ -2440,15 +2412,19 @@ impl App {
 
     fn open_file_menu(&mut self) {
         let loaded = self.state().is_loaded;
-        let has_path = self.state().source_path.is_some();
+        let is_image = self.image.is_some();
+        let path = self.current_path();
+        let has_path = path.is_some();
+        let has_source = self.state().source_path.is_some();
         let cmd = self.show_popup_menu(
             HitId::MenuFile,
             &[
                 (1, "Buka File...\tCtrl+O", true, false),
                 (2, "Buka URL...\tCtrl+U", true, false),
                 (0, "", true, false),
+                (8, "Simpan Gambar...\tCtrl+S", is_image, false),
                 (3, "Muat Subtitle...", loaded, false),
-                (4, "Simpan Trim...\tCtrl+E", loaded && has_path, false),
+                (4, "Simpan Trim...\tCtrl+E", loaded && has_source, false),
                 (5, "Snapshot PNG\tF12", loaded, false),
                 (0, "", true, false),
                 (6, "Buka Folder File", has_path, false),
@@ -2462,13 +2438,14 @@ impl App {
             4 => self.trigger_trim_export(),
             5 => self.take_screenshot(),
             6 => {
-                if let Some(p) = self.state().source_path.as_deref() {
+                if let Some(p) = path.as_deref() {
                     reveal_in_explorer(p);
                 }
             }
             7 => unsafe {
                 PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
             },
+            8 => self.save_image(),
             _ => {}
         }
     }
@@ -2541,7 +2518,7 @@ impl App {
         );
         match cmd {
             1 => {
-                let text = "Space: Play / Pause\nLeft / Right: Seek 5s (Shift = 1s)\n, / . atau PgUp / PgDn: Frame Mundur / Maju\nB / N (atau I / O): Set Trim In / Out\nT / L: Toggle Trim / Loop Work Area\nCtrl+E: Simpan Trim Lossless\nUp / Down / Scroll: Volume (M = Mute)\n[ / ] / Backspace: Kecepatan Putar\nS / Z / X: Subtitle / Delay\nP / Tab / F: List / Info / Fullscreen\nF12 / R: Snapshot PNG / Putar 90°\nCtrl+O / Ctrl+U / Ctrl+T: File / URL / Always on Top";
+                let text = "Space: Play / Pause\nLeft / Right: Seek 5s (Shift = 1s)\n, / . atau PgUp / PgDn: Frame Mundur / Maju\nB / N (atau I / O): Set Trim In / Out\nT / L: Toggle Trim / Loop Work Area\nCtrl+E: Simpan Trim Lossless\nUp / Down / Scroll: Volume (M = Mute)\n[ / ] / Backspace: Kecepatan Putar\nS / Z / X: Subtitle / Delay\nP / Tab / F: List / Info / Fullscreen\nF12 / R: Snapshot PNG / Putar 90°\nCtrl+O / Ctrl+U / Ctrl+T: File / URL / Always on Top\n\nGambar: Left / Right = sebelumnya / berikutnya, C = crop (Enter = potong),\nR = putar, H / V = balik, 0 / 1 = fit / 100%, Ctrl+Z = undo, Ctrl+S = simpan";
                 let wt = to_wide(text);
                 let wc = to_wide("Pintasan Keyboard — Hitam");
                 unsafe {
@@ -2948,8 +2925,8 @@ impl App {
                 self.update_video_hwnd_bounds();
                 self.invalidate_all();
             }
-            HitId::WelcomeOpen => self.open_file_dialog(),
-            HitId::WelcomeUrl => self.prompt_url_dialog(),
+            HitId::Image(btn) => self.image_action(btn),
+            HitId::VideoArea if self.image.is_some() => self.image_mouse_down(x, y),
             HitId::VideoArea => {
                 if let Some(p) = self.player.as_mut() {
                     if p.state.is_loaded {
@@ -2964,7 +2941,13 @@ impl App {
     }
 
     fn on_lbutton_dblclk(&mut self, x: i32, y: i32) {
-        if self.layout.hit_test(x, y) == HitId::VideoArea && self.state().is_loaded {
+        // Klik kedua yang cepat pada toolbar gambar / saat crop tetap dihitung sebagai klik
+        if matches!(self.layout.hit_test(x, y), HitId::Image(_)) || self.is_cropping() {
+            self.on_lbutton_down(x, y);
+            return;
+        }
+        let viewable = self.state().is_loaded || self.image.is_some();
+        if self.layout.hit_test(x, y) == HitId::VideoArea && viewable {
             if self.was_single_click_paused {
                 if let Some(p) = self.player.as_mut() {
                     p.toggle_pause();
@@ -2999,6 +2982,10 @@ impl App {
             unsafe {
                 TrackMouseEvent(&mut tme);
             }
+        }
+
+        if self.image_mouse_move(x, y) {
+            return;
         }
 
         match self.drag_mode {
@@ -3073,6 +3060,7 @@ impl App {
     }
 
     fn on_lbutton_up(&mut self, x: i32) {
+        self.image_mouse_up();
         if self.drag_mode != DragMode::None {
             let mode = self.drag_mode;
             self.drag_mode = DragMode::None;
@@ -3115,6 +3103,11 @@ impl App {
             return;
         }
 
+        if self.image.is_some() {
+            self.image_wheel(delta);
+            return;
+        }
+
         let step = if delta > 0 { 5.0 } else { -5.0 };
         if let Some(p) = self.player.as_mut() {
             let v = (p.state.volume + step).clamp(0.0, 150.0);
@@ -3127,6 +3120,10 @@ impl App {
         self.last_interaction = Instant::now();
         let ctrl = unsafe { (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 };
         let shift = unsafe { (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 };
+
+        if self.image_key(vk, ctrl, shift) {
+            return;
+        }
 
         if ctrl {
             match vk {
@@ -3381,7 +3378,7 @@ impl App {
                     let mut dir_media: Vec<PathBuf> = entries
                         .flatten()
                         .map(|e| e.path())
-                        .filter(|ep| ep.is_file() && is_media_file(ep))
+                        .filter(|ep| ep.is_file() && (is_media_file(ep) || is_image_file(ep)))
                         .collect();
                     dir_media.sort();
                     media_paths.extend(dir_media);
@@ -3560,6 +3557,7 @@ pub fn run(initial_file: Option<PathBuf>) {
             update_prompted_tag: None,
             update_feedback_handled: false,
             update_install_launched: false,
+            image: None,
             playlist: Vec::new(),
             playlist_index: None,
             auto_advance: true,
@@ -3780,6 +3778,9 @@ unsafe extern "system" fn main_wnd_proc(
             0
         }
         WM_CLOSE => {
+            if !app.confirm_discard_image() {
+                return 0;
+            }
             if let Some(p) = app.player.as_mut() {
                 p.shutdown();
             }
@@ -4126,7 +4127,7 @@ fn register_user_default_app(exe_path: &Path) -> bool {
         HKEY_CURRENT_USER,
         r"Software\Classes\Hitam.Media\shell\open",
         None,
-        "Putar dengan Hitam",
+        "Buka dengan Hitam",
     );
     ok &= reg_set_sz(
         HKEY_CURRENT_USER,
@@ -4154,7 +4155,7 @@ fn register_user_default_app(exe_path: &Path) -> bool {
         &icon,
     );
 
-    for ext in MEDIA_EXTENSIONS {
+    for ext in MEDIA_EXTENSIONS.iter().chain(IMAGE_EXTENSIONS) {
         let dot_ext = format!(".{}", ext);
         ok &= reg_set_sz(
             HKEY_CURRENT_USER,
@@ -4277,6 +4278,16 @@ fn choose_ruler_step(duration: f64, width_px: f32) -> f64 {
         }
     }
     3600.0
+}
+
+fn media_dialog(title: &str) -> rfd::FileDialog {
+    let all: Vec<&str> = MEDIA_EXTENSIONS.iter().chain(IMAGE_EXTENSIONS).copied().collect();
+    rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter("Semua yang didukung", &all)
+        .add_filter("Video / Audio", MEDIA_EXTENSIONS)
+        .add_filter("Gambar", IMAGE_EXTENSIONS)
+        .add_filter("Semua File", &["*"])
 }
 
 fn is_media_file(path: &Path) -> bool {

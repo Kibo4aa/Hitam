@@ -133,8 +133,14 @@ impl TrimController {
         let Some(ffmpeg) = self.ffmpeg_path.clone() else {
             if let Ok(mut s) = self.status.lock() {
                 *s = TrimStatus::Failed {
-                    error: "ffmpeg.exe tidak ditemukan. Install FFmpeg atau letakkan ffmpeg.exe di samping hitam.exe."
-                        .to_string(),
+                    error: if cfg!(windows) {
+                        "ffmpeg.exe tidak ditemukan. Install FFmpeg atau letakkan ffmpeg.exe di samping hitam.exe."
+                    } else if cfg!(target_os = "macos") {
+                        "FFmpeg tidak ditemukan. Pasang dengan: brew install ffmpeg"
+                    } else {
+                        "FFmpeg tidak ditemukan. Pasang dengan: sudo apt install ffmpeg"
+                    }
+                    .to_string(),
                 };
             }
             return;
@@ -644,6 +650,13 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
         candidates.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin\ffmpeg.exe"));
     }
 
+    // Aplikasi GUI di Mac tidak mewarisi PATH terminal, jadi lokasi Homebrew dicek langsung
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push(PathBuf::from("/opt/homebrew/bin/ffmpeg"));
+        candidates.push(PathBuf::from("/usr/local/bin/ffmpeg"));
+    }
+
     candidates.into_iter().find(|p| p.is_file())
 }
 
@@ -680,6 +693,14 @@ pub fn reveal_in_explorer(path: &Path) {
     {
         let arg = format!("/select,{}", path.to_string_lossy());
         let _ = Command::new("explorer.exe").arg(arg).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg("-R").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
     }
 }
 

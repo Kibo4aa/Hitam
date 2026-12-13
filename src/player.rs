@@ -4,29 +4,49 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(all(windows, not(feature = "egui-ui")))]
 use windows_sys::Win32::Foundation::HWND;
+#[cfg(all(windows, not(feature = "egui-ui")))]
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+/// Urutan hardware decoder per platform.
+const HWDEC: &str = if cfg!(windows) {
+    "d3d11va,d3d11va-copy,auto-safe"
+} else if cfg!(target_os = "macos") {
+    "videotoolbox,auto-safe"
+} else {
+    "auto-safe"
+};
+
+/// Membangunkan thread UI dari thread lain; pemberitahuan digabung sampai `clear()`.
 pub struct WakeupSignal {
-    hwnd: isize,
-    msg: u32,
+    wake: Box<dyn Fn() + Send + Sync>,
     pending: AtomicBool,
 }
 
 impl WakeupSignal {
-    pub fn new(hwnd: HWND, msg: u32) -> Arc<Self> {
+    pub fn from_fn(wake: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
-            hwnd: hwnd as isize,
-            msg,
+            wake: Box::new(wake),
             pending: AtomicBool::new(false),
         })
     }
 
-    pub fn notify(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel) && self.hwnd != 0 {
-            unsafe {
-                PostMessageW(self.hwnd as HWND, self.msg, 0, 0);
+    #[cfg(all(windows, not(feature = "egui-ui")))]
+    pub fn new(hwnd: HWND, msg: u32) -> Arc<Self> {
+        let hwnd = hwnd as isize;
+        Self::from_fn(move || {
+            if hwnd != 0 {
+                unsafe {
+                    PostMessageW(hwnd as HWND, msg, 0, 0);
+                }
             }
+        })
+    }
+
+    pub fn notify(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            (self.wake)();
         }
     }
 
@@ -185,26 +205,58 @@ pub struct MpvPlayer {
 }
 
 impl MpvPlayer {
-    /// Creates a zero-copy Direct3D 11 hardware-accelerated libmpv instance embedded into `video_hwnd`.
+    /// Windows: libmpv menggambar sendiri ke jendela anak lewat Direct3D 11 (zero-copy).
+    #[cfg(all(windows, not(feature = "egui-ui")))]
     pub fn new(video_hwnd: HWND, notify_hwnd: HWND, wakeup_msg: u32) -> Result<Self, String> {
+        Self::create(WakeupSignal::new(notify_hwnd, wakeup_msg), |api, handle| {
+            // Embed directly into native Win32 child HWND via Direct3D 11 zero-copy flip model!
+            // Zero OpenGL driver, zero CUDA context, ~0.1-0.5% CPU, ~45-65 MB RAM, zero stutter!
+            api.set_option_i64(handle, "wid", video_hwnd as isize as i64)?;
+            let _ = api.set_option_str(handle, "vo", "gpu");
+            let _ = api.set_option_str(handle, "gpu-api", "d3d11");
+            let _ = api.set_option_str(handle, "d3d11-flip", "yes");
+
+            // Fast, ultra-lean GPU pipeline (instant startup, minimal VRAM & RAM)
+            let _ = api.set_option_str(handle, "gpu-dumb-mode", "yes");
+            let _ = api.set_option_str(handle, "dither", "no");
+            Ok(())
+        })
+    }
+
+    #[cfg(any(not(windows), feature = "egui-ui"))]
+    /// Mac/Linux: aplikasi menggambar frame sendiri lewat render API libmpv (OpenGL).
+    pub fn new_render(wakeup: Arc<WakeupSignal>) -> Result<Self, String> {
+        Self::create(wakeup, |api, handle| {
+            let _ = api.set_option_str(handle, "vo", "libmpv");
+            let _ = api.set_option_str(handle, "video-timing-offset", "0");
+            Ok(())
+        })
+    }
+
+    #[cfg(any(not(windows), feature = "egui-ui"))]
+    /// Dipakai renderer OpenGL. Render context harus dibebaskan sebelum `shutdown()`.
+    pub fn api(&self) -> Arc<MpvApi> {
+        Arc::clone(&self.api)
+    }
+
+    #[cfg(any(not(windows), feature = "egui-ui"))]
+    pub fn raw_handle(&self) -> *mut MpvHandle {
+        self.handle
+    }
+
+    fn create(
+        wakeup_signal: Arc<WakeupSignal>,
+        configure: impl FnOnce(&MpvApi, *mut MpvHandle) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let api = Arc::new(MpvApi::load()?);
         let handle = unsafe { (api.mpv_create)() };
         if handle.is_null() {
             return Err("mpv_create() mengembalikan NULL".to_string());
         }
 
-        // Embed directly into native Win32 child HWND via Direct3D 11 zero-copy flip model!
-        // Zero OpenGL driver, zero CUDA context, ~0.1-0.5% CPU, ~45-65 MB RAM, zero stutter!
-        api.set_option_i64(handle, "wid", video_hwnd as isize as i64)?;
-        let _ = api.set_option_str(handle, "vo", "gpu");
-        let _ = api.set_option_str(handle, "gpu-api", "d3d11");
-        let _ = api.set_option_str(handle, "d3d11-flip", "yes");
-        let _ = api.set_option_str(handle, "hwdec", "d3d11va,d3d11va-copy,auto-safe");
+        configure(&api, handle)?;
+        let _ = api.set_option_str(handle, "hwdec", HWDEC);
         let _ = api.set_option_str(handle, "video-sync", "audio");
-
-        // Fast, ultra-lean GPU pipeline (instant startup, minimal VRAM & RAM)
-        let _ = api.set_option_str(handle, "gpu-dumb-mode", "yes");
-        let _ = api.set_option_str(handle, "dither", "no");
 
         // Disable unneeded mpv scripts/OSC/CLI overhead for instant startup & minimal RAM
         let _ = api.set_option_str(handle, "load-scripts", "no");
@@ -233,7 +285,7 @@ impl MpvPlayer {
         let init_res = unsafe { (api.mpv_initialize)(handle) };
         if let Err(e) = api.check(init_res) {
             unsafe { (api.mpv_terminate_destroy)(handle) };
-            return Err(format!("Gagal inisialisasi libmpv D3D11: {}", e));
+            return Err(format!("Gagal inisialisasi libmpv: {}", e));
         }
 
         // Observe only essential properties
@@ -246,7 +298,6 @@ impl MpvPlayer {
         let _ = api.observe_property(handle, "speed", MPV_FORMAT_DOUBLE);
         let _ = api.observe_property(handle, "hwdec-current", MPV_FORMAT_STRING);
 
-        let wakeup_signal = WakeupSignal::new(notify_hwnd, wakeup_msg);
         let wakeup_raw = Arc::into_raw(Arc::clone(&wakeup_signal));
         unsafe {
             (api.mpv_set_wakeup_callback)(handle, Some(on_mpv_wakeup), wakeup_raw as *mut c_void);
@@ -299,6 +350,19 @@ impl MpvPlayer {
         {
             self.state.last_error = Some(format!("Gagal memuat URL: {}", e));
         }
+    }
+
+    /// Hentikan pemutaran (saat beralih ke penampil gambar).
+    pub fn stop(&mut self) {
+        // Asinkron: perintah sinkron dari thread UI bisa saling tunggu dengan jendela video
+        let _ = self.api.command_async(self.handle, &["stop"]);
+        self.state.is_loaded = false;
+        self.state.source_path = None;
+        self.state.title.clear();
+        self.state.tracks.clear();
+        self.state.time_pos = 0.0;
+        self.state.duration = 0.0;
+        self.state.eof_reached = false;
     }
 
     pub fn toggle_pause(&mut self) {
@@ -437,7 +501,7 @@ impl MpvPlayer {
     pub fn toggle_hwdec(&mut self) {
         self.state.hwdec_enabled = !self.state.hwdec_enabled;
         let val = if self.state.hwdec_enabled {
-            "d3d11va,d3d11va-copy,auto-safe"
+            HWDEC
         } else {
             "no"
         };

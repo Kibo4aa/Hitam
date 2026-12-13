@@ -1,0 +1,4 @@
+# Skrip dijalankan di Mac/Linux: baris baru harus LF
+*.sh text eol=lf
+*.desktop text eol=lf
+packaging/macos/Info.plist text eol=lf
