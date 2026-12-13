@@ -80,7 +80,7 @@
     </dict>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>Gambar</string>
+      <string>Image</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>

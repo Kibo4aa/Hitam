@@ -1,4 +1,4 @@
-//! Khusus macOS: menerima file dari Finder (klik dua kali, "Buka Dengan", seret ke ikon Dock).
+//! macOS only: receive files from Finder (double-click, "Open With", drop on the Dock icon).
 
 use eframe::egui;
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static CONTEXT: OnceLock<egui::Context> = OnceLock::new();
 
-/// Dipanggil saat aplikasi dibuat, supaya kiriman file berikutnya membangunkan UI.
+/// Called when the app is created, so files sent later wake the UI.
 pub fn set_context(ctx: &egui::Context) {
     let _ = CONTEXT.set(ctx.clone());
 }
@@ -42,8 +42,8 @@ unsafe extern "C-unwind" fn open_urls(
     }
 }
 
-/// winit memasang delegate-nya sendiri tanpa `application:openURLs:`; method itu ditambahkan
-/// ke kelasnya, sehingga kelakuan winit yang lain tidak berubah.
+/// winit installs its own delegate without `application:openURLs:`; the method is added
+/// to its class, so the rest of winit's behaviour stays the same.
 fn install_open_handler() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -68,13 +68,13 @@ fn install_open_handler() {
             c"v@:@@".as_ptr(),
         );
     }
-    // Pasang ulang agar AppKit memeriksa method yang baru
+    // Set it again so AppKit notices the new method
     app.setDelegate(None);
     app.setDelegate(Some(&delegate));
 }
 
-/// Seperti `eframe::run_native`, tetapi event loop-nya dibuat di sini agar delegate
-/// bisa dilengkapi sebelum macOS mengirim file pembuka.
+/// Like `eframe::run_native`, but the event loop is created here so the delegate
+/// can be completed before macOS sends the opening file.
 pub fn run(options: eframe::NativeOptions, creator: eframe::AppCreator<'_>) -> eframe::Result {
     let event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
     install_open_handler();

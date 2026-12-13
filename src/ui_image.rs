@@ -1,4 +1,4 @@
-//! Mode gambar (Windows): tampilan zoom/geser, crop interaktif, dan toolbar edit.
+//! Image mode (Windows): zoom/pan view, interactive crop and an editing toolbar.
 
 use super::*;
 use crate::image_doc::{ImageDoc, Op, PxRect, RATIOS, centered_crop, ratio_value, selection_rect};
@@ -27,22 +27,22 @@ pub(super) enum ImgBtn {
 enum ImgDrag {
     None,
     Pan { last: (i32, i32) },
-    /// Gambar seleksi dari titik jangkar (piksel gambar)
+    /// Drawing a new selection from the anchor point (image pixels)
     Select { anchor: (f64, f64) },
     Move { grab: (f64, f64) },
 }
 
 pub(super) struct ImageView {
     pub doc: ImageDoc,
-    /// None = pas ke jendela
+    /// None = fit to the window
     zoom: Option<f64>,
-    /// Titik gambar yang berada di tengah kanvas
+    /// Image point at the center of the canvas
     center: (f64, f64),
     crop_mode: bool,
     crop: Option<PxRect>,
     ratio: usize,
     drag: ImgDrag,
-    /// Salinan BGRA untuk GDI
+    /// BGRA copy for GDI
     bgra: Vec<u8>,
     revision: u64,
     cache: std::cell::RefCell<Option<CanvasCache>>,
@@ -79,7 +79,7 @@ impl ImageView {
         v
     }
 
-    /// Dipanggil setiap piksel berubah. Area transparan diberi kotak-kotak.
+    /// Called whenever pixels change. Transparent areas get a checkerboard.
     fn refresh(&mut self) {
         let img = self.doc.pixels();
         let w = img.width() as usize;
@@ -157,7 +157,7 @@ impl App {
                 self.image = Some(ImageView::new(doc));
             }
             Err(e) => {
-                // MessageBox, karena toast tertutup jendela video bila sedang memutar
+                // MessageBox, because the video window covers toasts during playback
                 let wt = to_wide(&e);
                 let wc = to_wide("Hitam");
                 unsafe {
@@ -173,12 +173,12 @@ impl App {
         self.invalidate_all();
     }
 
-    /// false = pengguna batal; jangan tinggalkan gambar yang sedang diedit.
+    /// false = the user cancelled; don't leave the image being edited.
     pub(super) fn confirm_discard_image(&mut self) -> bool {
         if !self.image.as_ref().is_some_and(|v| v.doc.is_dirty()) {
             return true;
         }
-        let wt = to_wide("Perubahan gambar belum disimpan. Buang perubahan?");
+        let wt = to_wide("The image has unsaved changes. Discard them?");
         let wc = to_wide("Hitam");
         unsafe {
             MessageBoxW(
@@ -200,11 +200,11 @@ impl App {
         };
         let src = v.doc.path.clone();
         let (name, ext) = v.doc.suggested_name();
-        // Filter pertama = format asal
+        // First filter = the original format
         let mut filters = [("PNG", "png"), ("JPEG", "jpg"), ("WebP (lossless)", "webp"), ("Bitmap", "bmp")];
         filters.sort_by_key(|f| f.1 != ext);
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Simpan Gambar")
+            .set_title("Save Image")
             .set_file_name(name);
         for (label, e) in filters {
             dialog = dialog.add_filter(label, &[e]);
@@ -223,9 +223,9 @@ impl App {
                 if !self.playlist.contains(&out) && out.parent() == src.parent() {
                     self.playlist.push(out);
                 }
-                self.show_toast("Gambar disimpan");
+                self.show_toast("Image saved");
             }
-            Err(e) => self.show_toast(format!("Gagal simpan: {}", e)),
+            Err(e) => self.show_toast(format!("Save failed: {}", e)),
         }
         self.recompute_layout();
         self.sync_window_title();
@@ -270,7 +270,7 @@ impl App {
             ImgBtn::Apply => {
                 match self.image.as_ref().and_then(|v| v.crop) {
                     Some(r) => self.image_op(Op::Crop(r)),
-                    None => self.show_toast("Tarik dulu area yang mau dipotong"),
+                    None => self.show_toast("Drag to select the area to crop first"),
                 }
                 return;
             }
@@ -307,7 +307,7 @@ impl App {
         self.invalidate_all();
     }
 
-    /// Kembalikan true bila tombol sudah ditangani mode gambar.
+    /// Returns true when image mode handled the key.
     pub(super) fn image_key(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
         let Some(v) = self.image.as_ref() else {
             return false;
@@ -332,9 +332,9 @@ impl App {
                 0x56 => ImgBtn::FlipV,   // V
                 0x30 | VK_NUMPAD0 => ImgBtn::Fit,
                 0x31 | VK_NUMPAD1 => ImgBtn::Actual,
-                // Tombol umum jendela tetap diteruskan (F, F11, Esc, P, Tab)
+                // Window-wide keys are still passed on (F, F11, Esc, P, Tab)
                 0x46 | VK_F11 | VK_ESCAPE | 0x50 | VK_TAB => return false,
-                // Sisanya tombol khusus video: abaikan
+                // The rest are video-only keys: ignore them
                 _ => return true,
             }
         };
@@ -351,7 +351,7 @@ impl App {
         v.drag = if !v.crop_mode {
             ImgDrag::Pan { last: (x, y) }
         } else if let (Some(c), Some(sr)) = (v.crop, v.crop_screen_rect(canvas)) {
-            // Sudut = ubah ukuran, bagian dalam = geser, di luar = seleksi baru
+            // Corner = resize, inside = move, outside = new selection
             let near = |px: i32, py: i32| (x - px).abs() <= 10 && (y - py).abs() <= 10;
             let (l, t) = (c.x as f64, c.y as f64);
             let (r, b) = (l + c.w as f64, t + c.h as f64);
@@ -377,7 +377,7 @@ impl App {
         }
     }
 
-    /// true bila sedang menyeret di kanvas gambar.
+    /// true while dragging on the image canvas.
     pub(super) fn image_mouse_move(&mut self, x: i32, y: i32) -> bool {
         let canvas = self.layout.video_rect;
         let Some(v) = self.image.as_mut() else {
@@ -388,7 +388,7 @@ impl App {
             ImgDrag::Pan { last } => {
                 let s = v.scale(canvas);
                 let (w, h) = v.doc.size();
-                // Hanya bisa digeser bila gambar lebih besar dari kanvas
+                // Panning only works when the image is larger than the canvas
                 if w as f64 * s > canvas.w as f64 {
                     v.center.0 = (v.center.0 - (x - last.0) as f64 / s).clamp(0.0, w as f64);
                 }
@@ -429,7 +429,7 @@ impl App {
         }
     }
 
-    /// Zoom dengan titik di bawah kursor tetap diam.
+    /// Zoom while the point under the cursor stays put.
     pub(super) fn image_wheel(&mut self, delta: i16) {
         let canvas = self.layout.video_rect;
         let (mx, my) = self.mouse_pos;
@@ -469,32 +469,32 @@ impl App {
             s.push_str(&format!("  |  crop {}x{}", c.w, c.h));
         }
         if v.doc.is_dirty() {
-            s.push_str("  |  belum disimpan");
+            s.push_str("  |  unsaved");
         }
         Some(s)
     }
 
-    /// Isi tab Info saat gambar terbuka.
+    /// Info tab contents while an image is open.
     pub(super) fn image_info_rows(&self) -> Option<Vec<(&'static str, String)>> {
         let v = self.image.as_ref()?;
         let (w, h) = v.doc.size();
         let file = v.doc.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         Some(vec![
             ("File", file),
-            ("Resolusi", format!("{} x {}", w, h)),
-            ("Ukuran", format_bytes(v.doc.file_size)),
-            ("Versi", format!("v{}", CURRENT_VERSION)),
+            ("Resolution", format!("{} x {}", w, h)),
+            ("Size", format_bytes(v.doc.file_size)),
+            ("Version", format!("v{}", CURRENT_VERSION)),
         ])
     }
 
-    /// Tombol toolbar, di tengah bar bawah.
+    /// Toolbar buttons, centered in the bottom bar.
     pub(super) fn image_toolbar(&self, bar: IRect) -> Vec<(IRect, HitId)> {
         let Some(v) = self.image.as_ref() else {
             return Vec::new();
         };
         use ImgBtn::*;
         let groups: &[&[(ImgBtn, i32)]] = if v.crop_mode {
-            &[&[(Ratio, 92), (Apply, 64), (Cancel, 52)]]
+            &[&[(Ratio, 102), (Apply, 64), (Cancel, 52)]]
         } else {
             &[
                 &[(Prev, 26), (Next, 26)],
@@ -538,9 +538,9 @@ impl App {
                 ImgBtn::Prev => "<".to_string(),
                 ImgBtn::Next => ">".to_string(),
                 ImgBtn::Crop => "Crop".to_string(),
-                ImgBtn::Ratio => format!("Rasio: {}", RATIOS[v.ratio].0),
-                ImgBtn::Apply => "Potong".to_string(),
-                ImgBtn::Cancel => "Batal".to_string(),
+                ImgBtn::Ratio => format!("Ratio: {}", RATIOS[v.ratio].0),
+                ImgBtn::Apply => "Apply".to_string(),
+                ImgBtn::Cancel => "Cancel".to_string(),
                 ImgBtn::RotateL => "-90°".to_string(),
                 ImgBtn::RotateR => "+90°".to_string(),
                 ImgBtn::FlipH => "Flip H".to_string(),
@@ -550,7 +550,7 @@ impl App {
                 ImgBtn::Undo => "Undo".to_string(),
                 ImgBtn::Fit => "Fit".to_string(),
                 ImgBtn::Actual => "100%".to_string(),
-                ImgBtn::Save => "Simpan".to_string(),
+                ImgBtn::Save => "Save".to_string(),
             };
             let enabled = btn != ImgBtn::Undo || v.doc.can_undo();
             draw_cs6_button(
@@ -589,7 +589,7 @@ impl App {
             let dc = CreateCompatibleDC(hdc);
             let mut cache = v.cache.borrow_mut();
             if cache.as_ref().is_none_or(|c| c.key != key) {
-                // Skala ulang hanya bila tampilan berubah, bukan tiap repaint
+                // Rescale only when the view changes, not on every repaint
                 let bmp = CreateCompatibleBitmap(hdc, canvas.w, canvas.h);
                 let old = SelectObject(dc, bmp);
                 let local = IRect::new(0, 0, canvas.w, canvas.h);
@@ -608,7 +608,7 @@ impl App {
 
         if v.crop_mode {
             if let Some(r) = v.crop_screen_rect(canvas) {
-                // Gelapkan area di luar seleksi
+                // Dim the area outside the selection
                 let cx0 = r.x.clamp(canvas.x, canvas.right());
                 let cx1 = r.right().clamp(canvas.x, canvas.right());
                 let cy0 = r.y.clamp(canvas.y, canvas.bottom());
@@ -631,7 +631,7 @@ impl App {
     }
 }
 
-/// Gambar hanya bagian yang terlihat di kanvas.
+/// Draw only the part visible on the canvas.
 fn blit_image(dc: HDC, v: &ImageView, canvas: IRect, s: f64, fast: bool) {
     let (iw, ih) = v.doc.size();
     let (ax, ay) = v.to_image(canvas, 0, 0);
@@ -649,12 +649,12 @@ fn blit_image(dc: HDC, v: &ImageView, canvas: IRect, s: f64, fast: bool) {
         let mut bi: BITMAPINFO = std::mem::zeroed();
         bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
         bi.bmiHeader.biWidth = iw as i32;
-        // Negatif = baris atas dulu; data dimulai dari baris y0
+        // Negative = top row first; data starts at row y0
         bi.bmiHeader.biHeight = -(y1 - y0);
         bi.bmiHeader.biPlanes = 1;
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;
-        // Halus saat diperkecil, tajam per piksel saat diperbesar
+        // Smooth when shrunk, crisp pixels when enlarged
         SetStretchBltMode(dc, if s < 1.0 && !fast { HALFTONE } else { COLORONCOLOR });
         SetBrushOrgEx(dc, 0, 0, std::ptr::null_mut());
         StretchDIBits(

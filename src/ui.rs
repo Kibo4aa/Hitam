@@ -112,7 +112,7 @@ enum HitId {
     TrimPlayOut,
     TrimOpenFolder,
     TrimDismiss,
-    // Toolbar gambar
+    // Image toolbar
     Image(ui_image::ImgBtn),
     // Video surface
     VideoArea,
@@ -184,7 +184,7 @@ pub struct App {
     update_feedback_handled: bool,
     update_install_launched: bool,
 
-    // Mode gambar (None = mode video)
+    // Image mode (None = video mode)
     image: Option<ui_image::ImageView>,
 
     // Playlist
@@ -281,7 +281,7 @@ impl App {
         self.invalidate_all();
     }
 
-    /// File yang sedang tampil (gambar atau media lokal).
+    /// The file on screen (image or local media).
     fn current_path(&self) -> Option<PathBuf> {
         match self.image.as_ref() {
             Some(v) => Some(v.doc.path.clone()),
@@ -348,7 +348,7 @@ impl App {
     }
 
     fn open_file_dialog(&mut self) {
-        let mut dialog = media_dialog("Buka Video / Audio / Gambar");
+        let mut dialog = media_dialog("Open Video / Audio / Image");
         if let Some(cur) = self.current_path().as_deref().and_then(|p| p.parent()) {
             dialog = dialog.set_directory(cur);
         }
@@ -366,7 +366,7 @@ impl App {
     }
 
     fn add_files_dialog(&mut self) {
-        let dialog = media_dialog("Tambah ke Playlist");
+        let dialog = media_dialog("Add to Playlist");
         if let Some(files) = dialog.pick_files() {
             let was_empty = self.playlist.is_empty();
             for f in files {
@@ -386,9 +386,9 @@ impl App {
 
     fn open_subtitle_dialog(&mut self) {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Muat File Subtitle")
+            .set_title("Load Subtitle File")
             .add_filter("Subtitle", SUBTITLE_EXTENSIONS)
-            .add_filter("Semua File", &["*"]);
+            .add_filter("All Files", &["*"]);
         if let Some(cur) = self
             .state()
             .source_path
@@ -400,8 +400,8 @@ impl App {
         if let Some(sub_path) = dialog.pick_file() {
             if let Some(p) = self.player.as_mut() {
                 match p.add_external_sub(&sub_path) {
-                    Ok(()) => self.show_toast("Subtitle dimuat"),
-                    Err(e) => self.show_toast(format!("Gagal: {}", e)),
+                    Ok(()) => self.show_toast("Subtitle loaded"),
+                    Err(e) => self.show_toast(format!("Failed: {}", e)),
                 }
             }
         }
@@ -412,8 +412,8 @@ impl App {
             if let Some(p) = self.player.as_mut() {
                 if p.state.is_loaded {
                     match p.add_external_sub(&path) {
-                        Ok(()) => self.show_toast("Subtitle dimuat"),
-                        Err(e) => self.show_toast(format!("Gagal: {}", e)),
+                        Ok(()) => self.show_toast("Subtitle loaded"),
+                        Err(e) => self.show_toast(format!("Failed: {}", e)),
                     }
                     return;
                 }
@@ -434,7 +434,7 @@ impl App {
 
     fn play_path_only(&mut self, path: PathBuf) {
         if !self.confirm_discard_image() {
-            // Tetap di gambar yang sedang diedit
+            // Stay on the image being edited
             self.playlist_index = self
                 .image
                 .as_ref()
@@ -489,7 +489,7 @@ impl App {
     }
 
     fn populate_playlist_from_folder(&mut self, target: &Path) {
-        // Gambar dijelajahi bersama gambar, media bersama media
+        // Browse images with images, media with media
         let wanted: fn(&Path) -> bool = if is_image_file(target) {
             is_image_file
         } else {
@@ -569,8 +569,8 @@ impl App {
         let ts = format_time_compact(p.state.time_pos).replace(':', "-");
         let out_path = base_dir.join(format!("{}_snap_{}.png", stem, ts));
         match p.take_screenshot(&out_path) {
-            Ok(()) => self.show_toast("Snapshot PNG disimpan"),
-            Err(e) => self.show_toast(format!("Snapshot gagal: {}", e)),
+            Ok(()) => self.show_toast("PNG snapshot saved"),
+            Err(e) => self.show_toast(format!("Snapshot failed: {}", e)),
         }
     }
 
@@ -579,7 +579,7 @@ impl App {
             return;
         };
         let Some(input_path) = p.state.source_path.clone() else {
-            self.show_toast("Trim hanya untuk file lokal.");
+            self.show_toast("Trim works on local files only.");
             return;
         };
 
@@ -598,20 +598,20 @@ impl App {
             .unwrap_or("mp4");
 
         let save_path = rfd::FileDialog::new()
-            .set_title("Simpan Trim")
+            .set_title("Save Trim")
             .set_directory(&default_dir)
             .set_file_name(&default_name)
-            .add_filter(&format!("Format Asli (.{})", orig_ext), &[orig_ext])
+            .add_filter(&format!("Original Format (.{})", orig_ext), &[orig_ext])
             .add_filter("Matroska (.mkv)", &["mkv"])
             .add_filter("MP4 (.mp4)", &["mp4"])
-            .add_filter("Semua File", &["*"])
+            .add_filter("All Files", &["*"])
             .save_file();
 
         let Some(output_path) = save_path else {
             return;
         };
         if output_path == input_path {
-            self.show_toast("Tujuan tidak boleh menimpa file asli.");
+            self.show_toast("The output can't overwrite the original file.");
             return;
         }
 
@@ -722,7 +722,7 @@ impl App {
     fn trigger_manual_update_check(&mut self) {
         self.update_feedback_handled = false;
         self.update_prompted_tag = None;
-        self.show_toast("Memeriksa update...");
+        self.show_toast("Checking for updates...");
         self.updater
             .check_for_updates(true, Arc::clone(&self.update_wakeup));
         self.sync_timer();
@@ -739,14 +739,14 @@ impl App {
             String::new()
         } else {
             let trimmed: String = rel.body.trim().chars().take(600).collect();
-            format!("\n\nCatatan rilis:\n{}", trimmed)
+            format!("\n\nRelease notes:\n{}", trimmed)
         };
         let prompt = format!(
-            "Pembaruan Hitam tersedia: v{} -> v{}{}{}\n\nUnduh dan pasang installer (.msi) sekarang?",
+            "A Hitam update is available: v{} -> v{}{}{}\n\nDownload and install it (.msi) now?",
             cur, rel.version, size_str, notes
         );
         let wide_msg = to_wide(&prompt);
-        let wide_cap = to_wide("Pembaruan Hitam");
+        let wide_cap = to_wide("Hitam Update");
         let ans = unsafe {
             MessageBoxW(
                 self.hwnd,
@@ -797,7 +797,7 @@ impl App {
             } => {
                 if !self.update_feedback_handled {
                     self.update_feedback_handled = true;
-                    self.show_toast(format!("Hitam v{} sudah terbaru", current));
+                    self.show_toast(format!("Hitam v{} is up to date", current));
                 }
             }
             UpdateState::Error {
@@ -806,7 +806,7 @@ impl App {
             } => {
                 if !self.update_feedback_handled {
                     self.update_feedback_handled = true;
-                    self.show_toast(format!("Update gagal: {}", message));
+                    self.show_toast(format!("Update failed: {}", message));
                 }
             }
             _ => {}
@@ -828,7 +828,7 @@ impl App {
         };
         let poll = p.poll_events();
         if self.image.is_some() {
-            // Event sisa dari video sebelumnya diabaikan
+            // Ignore leftover events from the previous video
             p.state.is_loaded = false;
             return;
         }
@@ -1445,9 +1445,9 @@ impl App {
                     } else {
                         0
                     };
-                    (format!("Unduh {}%", pct), AE_GOLD)
+                    (format!("Update {}%", pct), AE_GOLD)
                 }
-                UpdateState::ReadyToInstall { .. } => ("Pasang Update".to_string(), AE_GREEN),
+                UpdateState::ReadyToInstall { .. } => ("Install Update".to_string(), AE_GREEN),
                 _ => (String::new(), AE_GREEN),
             };
             if !lbl.is_empty() {
@@ -1615,7 +1615,7 @@ impl App {
                     draw_text(
                         hdc,
                         area,
-                        "Playlist kosong",
+                        "Playlist is empty",
                         self.fonts.ui_small,
                         CS6_TEXT_DIM,
                         DT_CENTER | DT_VCENTER,
@@ -1679,7 +1679,7 @@ impl App {
                 let info = &st.media_info;
                 let rows = self.image_info_rows().unwrap_or_else(|| vec![
                     ("File", st.title.clone()),
-                    ("Resolusi", info.resolution_label()),
+                    ("Resolution", info.resolution_label()),
                     ("FPS", format!("{:.2}", info.fps)),
                     ("Video", short_codec_name(&info.video_codec)),
                     ("Bitrate", format_bitrate(info.overall_bitrate_bps(st.duration))),
@@ -1688,9 +1688,9 @@ impl App {
                         "Audio",
                         format!("{} {}ch", short_codec_name(&info.audio_codec), info.audio_channels),
                     ),
-                    ("Ukuran", format_bytes(info.file_size.max(0) as u64)),
+                    ("Size", format_bytes(info.file_size.max(0) as u64)),
                     ("Engine", "libmpv D3D11".to_string()),
-                    ("Versi", format!("v{}", CURRENT_VERSION)),
+                    ("Version", format!("v{}", CURRENT_VERSION)),
                 ]);
                 let mut iy = rd.y + tab_h + self.s(10);
                 let rh = self.s(19);
@@ -2161,8 +2161,8 @@ impl App {
         }
         if let Some(r) = l.rect_of(HitId::TrimModeMenu) {
             let lbl = match self.trim_mode {
-                TrimMode::LosslessCopy => "Lossless (Asli) v",
-                TrimMode::FrameAccurateMatchBitrate => "Presisi Frame v",
+                TrimMode::LosslessCopy => "Lossless Copy v",
+                TrimMode::FrameAccurateMatchBitrate => "Frame Accurate v",
             };
             draw_cs6_button(
                 hdc,
@@ -2195,7 +2195,7 @@ impl App {
             draw_cs6_accent_button(
                 hdc,
                 r,
-                "Simpan Trim...",
+                "Save Trim...",
                 self.fonts.ui_bold,
                 AE_GOLD,
                 rgb(18, 14, 8),
@@ -2256,7 +2256,7 @@ impl App {
                     ..
                 } => {
                     let mut msg = format!(
-                        "Selesai ({:.1}s) · {}",
+                        "Done ({:.1}s) · {}",
                         elapsed_secs,
                         format_bytes(output_size_bytes)
                     );
@@ -2285,7 +2285,7 @@ impl App {
                         draw_cs6_button(
                             hdc,
                             r,
-                            "Putar",
+                            "Play",
                             self.fonts.ui_small,
                             false,
                             self.hover_id == HitId::TrimPlayOut,
@@ -2322,7 +2322,7 @@ impl App {
                     draw_text(
                         hdc,
                         IRect::new(sx, sy, (strip.w - self.s(40)).max(0), sh),
-                        &format!("Gagal: {}", error),
+                        &format!("Failed: {}", error),
                         self.fonts.ui_small,
                         AE_RED,
                         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
@@ -2344,7 +2344,7 @@ impl App {
                     draw_text(
                         hdc,
                         IRect::new(sx, sy, self.s(180), sh),
-                        "Trim dibatalkan.",
+                        "Trim cancelled.",
                         self.fonts.ui_small,
                         CS6_TEXT_DIM,
                         DT_LEFT | DT_VCENTER,
@@ -2419,16 +2419,16 @@ impl App {
         let cmd = self.show_popup_menu(
             HitId::MenuFile,
             &[
-                (1, "Buka File...\tCtrl+O", true, false),
-                (2, "Buka URL...\tCtrl+U", true, false),
+                (1, "Open File...\tCtrl+O", true, false),
+                (2, "Open URL...\tCtrl+U", true, false),
                 (0, "", true, false),
-                (8, "Simpan Gambar...\tCtrl+S", is_image, false),
-                (3, "Muat Subtitle...", loaded, false),
-                (4, "Simpan Trim...\tCtrl+E", loaded && has_source, false),
+                (8, "Save Image...\tCtrl+S", is_image, false),
+                (3, "Load Subtitle...", loaded, false),
+                (4, "Save Trim...\tCtrl+E", loaded && has_source, false),
                 (5, "Snapshot PNG\tF12", loaded, false),
                 (0, "", true, false),
-                (6, "Buka Folder File", has_path, false),
-                (7, "Keluar", true, false),
+                (6, "Open File Location", has_path, false),
+                (7, "Exit", true, false),
             ],
         );
         match cmd {
@@ -2452,7 +2452,7 @@ impl App {
 
     fn open_video_menu(&mut self) {
         let loaded = self.state().is_loaded;
-        let rot_lbl = format!("Putar 90° ({}°)\tR", self.state().video_rotate);
+        let rot_lbl = format!("Rotate 90° ({}°)\tR", self.state().video_rotate);
         let hw_on = self.state().hwdec_enabled;
         let cmd = self.show_popup_menu(
             HitId::MenuVideo,
@@ -2460,10 +2460,10 @@ impl App {
                 (1, &rot_lbl, loaded, false),
                 (2, "Hardware Decode (D3D11VA)", loaded, hw_on),
                 (0, "", true, false),
-                (3, "Auto-Hide Panel saat Play", true, self.autohide_in_window),
+                (3, "Auto-Hide Panels During Playback", true, self.autohide_in_window),
                 (4, "Always on Top\tCtrl+T", true, self.always_on_top),
                 (0, "", true, false),
-                (5, "Jadikan Pemutar Default...", true, false),
+                (5, "Set as Default Player...", true, false),
             ],
         );
         match cmd {
@@ -2502,25 +2502,25 @@ impl App {
         if !shell_open_uri(self.hwnd, uri) {
             let _ = shell_open_uri(self.hwnd, "ms-settings:defaultapps");
         }
-        self.show_toast("Pilih Hitam di Default Apps Windows");
+        self.show_toast("Choose Hitam in Windows Default Apps");
     }
 
     fn open_help_menu(&mut self) {
-        let upd_lbl = format!("Cek Update GitHub (v{})", CURRENT_VERSION);
+        let upd_lbl = format!("Check GitHub for Updates (v{})", CURRENT_VERSION);
         let cmd = self.show_popup_menu(
             HitId::MenuHelp,
             &[
-                (1, "Pintasan Keyboard", true, false),
+                (1, "Keyboard Shortcuts", true, false),
                 (0, "", true, false),
                 (2, &upd_lbl, !self.updater.is_busy(), false),
-                (3, "Buka GitHub (Kibo4aa/Hitam)", true, false),
+                (3, "Open GitHub (Kibo4aa/Hitam)", true, false),
             ],
         );
         match cmd {
             1 => {
-                let text = "Space: Play / Pause\nLeft / Right: Seek 5s (Shift = 1s)\n, / . atau PgUp / PgDn: Frame Mundur / Maju\nB / N (atau I / O): Set Trim In / Out\nT / L: Toggle Trim / Loop Work Area\nCtrl+E: Simpan Trim Lossless\nUp / Down / Scroll: Volume (M = Mute)\n[ / ] / Backspace: Kecepatan Putar\nS / Z / X: Subtitle / Delay\nP / Tab / F: List / Info / Fullscreen\nF12 / R: Snapshot PNG / Putar 90°\nCtrl+O / Ctrl+U / Ctrl+T: File / URL / Always on Top\n\nGambar: Left / Right = sebelumnya / berikutnya, C = crop (Enter = potong),\nR = putar, H / V = balik, 0 / 1 = fit / 100%, Ctrl+Z = undo, Ctrl+S = simpan";
+                let text = "Space: Play / Pause\nLeft / Right: Seek 5s (Shift = 1s)\n, / . or PgUp / PgDn: Previous / Next Frame\nB / N (or I / O): Set Trim In / Out\nT / L: Toggle Trim / Loop Work Area\nCtrl+E: Save Lossless Trim\nUp / Down / Scroll: Volume (M = Mute)\n[ / ] / Backspace: Playback Speed\nS / Z / X: Subtitle / Delay\nP / Tab / F: List / Info / Fullscreen\nF12 / R: PNG Snapshot / Rotate 90°\nCtrl+O / Ctrl+U / Ctrl+T: File / URL / Always on Top\n\nImages: Left / Right = previous / next, C = crop (Enter = apply),\nR = rotate, H / V = flip, 0 / 1 = fit / 100%, Ctrl+Z = undo, Ctrl+S = save";
                 let wt = to_wide(text);
-                let wc = to_wide("Pintasan Keyboard — Hitam");
+                let wc = to_wide("Keyboard Shortcuts — Hitam");
                 unsafe {
                     MessageBoxW(self.hwnd, wt.as_ptr(), wc.as_ptr(), MB_OK | MB_ICONINFORMATION);
                 }
@@ -2598,9 +2598,9 @@ impl App {
         for (i, t) in tracks.iter().enumerate() {
             items.push(((i + 10) as u32, labels[i].as_str(), true, t.selected && sub_vis));
         }
-        let delay_lbl = format!("Delay saat ini: {:+.1}s (Reset)", delay);
+        let delay_lbl = format!("Current delay: {:+.1}s (Reset)", delay);
         items.push((0, "", true, false));
-        items.push((2, "+ Muat File Subtitle...", true, false));
+        items.push((2, "+ Load Subtitle File...", true, false));
         items.push((0, "", true, false));
         items.push((3, "Delay -0.1s\tZ", true, false));
         items.push((4, &delay_lbl, true, false));
@@ -2646,13 +2646,13 @@ impl App {
             &[
                 (
                     1,
-                    "Lossless Copy (100% Bitrate & Resolusi Asli · Instan)",
+                    "Lossless Copy (Original Bitrate & Resolution · Instant)",
                     true,
                     self.trim_mode == TrimMode::LosslessCopy,
                 ),
                 (
                     2,
-                    "Presisi Frame (Resolusi & Bitrate Disamakan)",
+                    "Frame Accurate (Matches Resolution & Bitrate)",
                     true,
                     self.trim_mode == TrimMode::FrameAccurateMatchBitrate,
                 ),
@@ -2736,7 +2736,7 @@ impl App {
             HitId::UpdateBtn => match self.updater.current_state() {
                 UpdateState::UpdateAvailable(rel) => self.prompt_update_dialog(rel),
                 UpdateState::Downloading { .. } => {
-                    let wt = to_wide("Batalkan pengunduhan update?");
+                    let wt = to_wide("Cancel the update download?");
                     let wc = to_wide("Hitam");
                     if unsafe { MessageBoxW(self.hwnd, wt.as_ptr(), wc.as_ptr(), MB_YESNO) } == IDYES {
                         self.updater.cancel();
@@ -2941,7 +2941,7 @@ impl App {
     }
 
     fn on_lbutton_dblclk(&mut self, x: i32, y: i32) {
-        // Klik kedua yang cepat pada toolbar gambar / saat crop tetap dihitung sebagai klik
+        // A quick second click on the image toolbar / while cropping still counts as a click
         if matches!(self.layout.hit_test(x, y), HitId::Image(_)) || self.is_cropping() {
             self.on_lbutton_down(x, y);
             return;
@@ -3402,7 +3402,7 @@ impl App {
         for sub in sub_paths {
             if let Some(p) = self.player.as_mut() {
                 if p.state.is_loaded && p.add_external_sub(&sub).is_ok() {
-                    self.show_toast("Subtitle dimuat");
+                    self.show_toast("Subtitle loaded");
                 }
             }
         }
@@ -3839,7 +3839,7 @@ fn show_url_input_modal(owner: HWND, hinstance: HINSTANCE) -> Option<String> {
         let dx = owner_rc.left + (owner_rc.right - owner_rc.left - dw) / 2;
         let dy = owner_rc.top + (owner_rc.bottom - owner_rc.top - dh) / 2;
 
-        let title = to_wide("Buka URL Stream");
+        let title = to_wide("Open Stream URL");
         let dlg = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             cls.as_ptr(),
@@ -3885,7 +3885,7 @@ fn show_url_input_modal(owner: HWND, hinstance: HINSTANCE) -> Option<String> {
         );
         SendMessageW(edit, WM_SETFONT, font.ui as WPARAM, 1);
 
-        let ok_txt = to_wide("Putar");
+        let ok_txt = to_wide("Play");
         let ok_btn = CreateWindowExW(
             0,
             btn_cls.as_ptr(),
@@ -3902,7 +3902,7 @@ fn show_url_input_modal(owner: HWND, hinstance: HINSTANCE) -> Option<String> {
         );
         SendMessageW(ok_btn, WM_SETFONT, font.ui as WPARAM, 1);
 
-        let can_txt = to_wide("Batal");
+        let can_txt = to_wide("Cancel");
         let can_btn = CreateWindowExW(
             0,
             btn_cls.as_ptr(),
@@ -4127,7 +4127,7 @@ fn register_user_default_app(exe_path: &Path) -> bool {
         HKEY_CURRENT_USER,
         r"Software\Classes\Hitam.Media\shell\open",
         None,
-        "Buka dengan Hitam",
+        "Open with Hitam",
     );
     ok &= reg_set_sz(
         HKEY_CURRENT_USER,
@@ -4284,10 +4284,10 @@ fn media_dialog(title: &str) -> rfd::FileDialog {
     let all: Vec<&str> = MEDIA_EXTENSIONS.iter().chain(IMAGE_EXTENSIONS).copied().collect();
     rfd::FileDialog::new()
         .set_title(title)
-        .add_filter("Semua yang didukung", &all)
+        .add_filter("All Supported", &all)
         .add_filter("Video / Audio", MEDIA_EXTENSIONS)
-        .add_filter("Gambar", IMAGE_EXTENSIONS)
-        .add_filter("Semua File", &["*"])
+        .add_filter("Images", IMAGE_EXTENSIONS)
+        .add_filter("All Files", &["*"])
 }
 
 fn is_media_file(path: &Path) -> bool {

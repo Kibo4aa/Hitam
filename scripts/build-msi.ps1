@@ -12,9 +12,9 @@ $cargoToml = Get-Content (Join-Path $repoRoot "Cargo.toml") -Raw
 if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
     $version = $Matches[1]
 } else {
-    throw "Tidak dapat membaca version dari Cargo.toml"
+    throw "Couldn't read the version from Cargo.toml"
 }
-Write-Host "=== Membangun Hitam v$version Installer (.msi) ==="
+Write-Host "=== Building the Hitam v$version installer (.msi) ==="
 
 # 1. Ensure libmpv-2.dll exists
 $mpvDll = Join-Path $repoRoot "libs\mpv\libmpv-2.dll"
@@ -27,15 +27,15 @@ if (-not $SkipCargoBuild) {
     if (Test-Path "$env:USERPROFILE\.cargo\bin") {
         $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
     }
-    Write-Host "Menjalankan cargo build --release..."
+    Write-Host "Running cargo build --release..."
     cargo build --release
-    if ($LASTEXITCODE -ne 0) { throw "cargo build --release gagal" }
+    if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
 }
 
 $binDir = Join-Path $repoRoot "target\release"
 $exePath = Join-Path $binDir "hitam.exe"
 if (-not (Test-Path $exePath)) {
-    throw "hitam.exe tidak ditemukan di $exePath"
+    throw "hitam.exe not found at $exePath"
 }
 Copy-Item $mpvDll (Join-Path $binDir "libmpv-2.dll") -Force
 
@@ -70,16 +70,16 @@ if (-not $candle) {
     New-Item -ItemType Directory -Force -Path $wixDir | Out-Null
     $wixZip = Join-Path $wixDir "wix314-binaries.zip"
     $wixUrl = "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip"
-    Write-Host "Mengunduh WiX Toolset v3.14.1 portable..."
+    Write-Host "Downloading the portable WiX Toolset v3.14.1..."
     curl.exe -L --fail --silent --show-error -o $wixZip $wixUrl
-    if ($LASTEXITCODE -ne 0) { throw "Gagal mengunduh WiX binaries" }
+    if ($LASTEXITCODE -ne 0) { throw "Failed to download the WiX binaries" }
     Expand-Archive -Path $wixZip -DestinationPath $wixDir -Force
     Remove-Item $wixZip -Force
     $candle = Join-Path $wixDir "candle.exe"
     $light = Join-Path $wixDir "light.exe"
 }
 
-Write-Host "Menggunakan WiX: $candle"
+Write-Host "Using WiX: $candle"
 
 # 4. Compile & Link MSI
 $distDir = Join-Path $repoRoot "dist"
@@ -93,16 +93,16 @@ $msiOut = Join-Path $distDir "Hitam-$version-x64.msi"
     "-dMpvDll=$mpvDll" `
     -out $wixObj `
     (Join-Path $repoRoot "installer\Hitam.wxs")
-if ($LASTEXITCODE -ne 0) { throw "WiX candle gagal" }
+if ($LASTEXITCODE -ne 0) { throw "WiX candle failed" }
 
 & $light -nologo -ext WixUIExtension `
     -spdb `
     -out $msiOut `
     $wixObj
-if ($LASTEXITCODE -ne 0) { throw "WiX light gagal" }
+if ($LASTEXITCODE -ne 0) { throw "WiX light failed" }
 
 Remove-Item $wixObj -Force -ErrorAction SilentlyContinue
 
 $info = Get-Item $msiOut
 $mb = [math]::Round($info.Length / 1MB, 2)
-Write-Host "=== BERHASIL: $($info.FullName) ($mb MB) ==="
+Write-Host "=== SUCCESS: $($info.FullName) ($mb MB) ==="

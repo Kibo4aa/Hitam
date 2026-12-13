@@ -9,7 +9,7 @@ use windows_sys::Win32::Foundation::HWND;
 #[cfg(all(windows, not(feature = "egui-ui")))]
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-/// Urutan hardware decoder per platform.
+/// Hardware decoder preference per platform.
 const HWDEC: &str = if cfg!(windows) {
     "d3d11va,d3d11va-copy,auto-safe"
 } else if cfg!(target_os = "macos") {
@@ -18,7 +18,7 @@ const HWDEC: &str = if cfg!(windows) {
     "auto-safe"
 };
 
-/// Membangunkan thread UI dari thread lain; pemberitahuan digabung sampai `clear()`.
+/// Wakes the UI thread from other threads; notifications coalesce until `clear()`.
 pub struct WakeupSignal {
     wake: Box<dyn Fn() + Send + Sync>,
     pending: AtomicBool,
@@ -205,7 +205,7 @@ pub struct MpvPlayer {
 }
 
 impl MpvPlayer {
-    /// Windows: libmpv menggambar sendiri ke jendela anak lewat Direct3D 11 (zero-copy).
+    /// Windows: libmpv draws into a child window itself through Direct3D 11 (zero-copy).
     #[cfg(all(windows, not(feature = "egui-ui")))]
     pub fn new(video_hwnd: HWND, notify_hwnd: HWND, wakeup_msg: u32) -> Result<Self, String> {
         Self::create(WakeupSignal::new(notify_hwnd, wakeup_msg), |api, handle| {
@@ -224,7 +224,7 @@ impl MpvPlayer {
     }
 
     #[cfg(any(not(windows), feature = "egui-ui"))]
-    /// Mac/Linux: aplikasi menggambar frame sendiri lewat render API libmpv (OpenGL).
+    /// macOS/Linux: the app draws the frames through libmpv's render API (OpenGL).
     pub fn new_render(wakeup: Arc<WakeupSignal>) -> Result<Self, String> {
         Self::create(wakeup, |api, handle| {
             let _ = api.set_option_str(handle, "vo", "libmpv");
@@ -234,7 +234,7 @@ impl MpvPlayer {
     }
 
     #[cfg(any(not(windows), feature = "egui-ui"))]
-    /// Dipakai renderer OpenGL. Render context harus dibebaskan sebelum `shutdown()`.
+    /// Used by the OpenGL renderer. Free the render context before `shutdown()`.
     pub fn api(&self) -> Arc<MpvApi> {
         Arc::clone(&self.api)
     }
@@ -251,7 +251,7 @@ impl MpvPlayer {
         let api = Arc::new(MpvApi::load()?);
         let handle = unsafe { (api.mpv_create)() };
         if handle.is_null() {
-            return Err("mpv_create() mengembalikan NULL".to_string());
+            return Err("mpv_create() returned NULL".to_string());
         }
 
         configure(&api, handle)?;
@@ -285,7 +285,7 @@ impl MpvPlayer {
         let init_res = unsafe { (api.mpv_initialize)(handle) };
         if let Err(e) = api.check(init_res) {
             unsafe { (api.mpv_terminate_destroy)(handle) };
-            return Err(format!("Gagal inisialisasi libmpv: {}", e));
+            return Err(format!("Failed to initialize libmpv: {}", e));
         }
 
         // Observe only essential properties
@@ -327,7 +327,7 @@ impl MpvPlayer {
 
         let _ = self.api.set_property_flag(self.handle, "pause", false);
         if let Err(e) = self.api.command_async(self.handle, &["loadfile", &uri, "replace"]) {
-            self.state.last_error = Some(format!("Gagal memuat file: {}", e));
+            self.state.last_error = Some(format!("Failed to load file: {}", e));
         }
     }
 
@@ -348,13 +348,13 @@ impl MpvPlayer {
             .api
             .command_async(self.handle, &["loadfile", trimmed, "replace"])
         {
-            self.state.last_error = Some(format!("Gagal memuat URL: {}", e));
+            self.state.last_error = Some(format!("Failed to load URL: {}", e));
         }
     }
 
-    /// Hentikan pemutaran (saat beralih ke penampil gambar).
+    /// Stop playback (when switching to the image viewer).
     pub fn stop(&mut self) {
-        // Asinkron: perintah sinkron dari thread UI bisa saling tunggu dengan jendela video
+        // Asynchronous: a synchronous command from the UI thread can deadlock with the video window
         let _ = self.api.command_async(self.handle, &["stop"]);
         self.state.is_loaded = false;
         self.state.source_path = None;
@@ -552,7 +552,7 @@ impl MpvPlayer {
                         let end = unsafe { &*(ev.data as *const MpvEventEndFile) };
                         if end.reason == MPV_END_FILE_REASON_ERROR {
                             let msg = self.api.error_string(end.error);
-                            self.state.last_error = Some(format!("Gagal memutar: {}", msg));
+                            self.state.last_error = Some(format!("Playback failed: {}", msg));
                             self.state.is_loaded = false;
                             res.ui_changed = true;
                         }

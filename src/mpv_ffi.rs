@@ -50,7 +50,7 @@ pub struct MpvEventEndFile {
 
 pub type MpvWakeupFn = unsafe extern "C" fn(cb_ctx: *mut c_void);
 
-// Render API (OpenGL), dipakai tampilan Mac/Linux
+// Render API (OpenGL), used by the macOS/Linux front-end
 #[repr(C)]
 pub struct MpvRenderContext {
     _private: [u8; 0],
@@ -159,7 +159,7 @@ unsafe impl Sync for MpvApi {}
 
 impl MpvApi {
     pub fn load() -> Result<Self, String> {
-        // libmpv menolak berjalan bila format angka lokal bukan "C"
+        // libmpv refuses to run unless the numeric locale is "C"
         #[cfg(unix)]
         unsafe {
             libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
@@ -179,14 +179,14 @@ impl MpvApi {
         }
 
         let hint = if cfg!(windows) {
-            "Pastikan libmpv-2.dll ada di samping hitam.exe atau di libs/mpv/libmpv-2.dll."
+            "Make sure libmpv-2.dll is next to hitam.exe or at libs/mpv/libmpv-2.dll."
         } else if cfg!(target_os = "macos") {
-            "Pasang mpv dengan Homebrew: brew install mpv"
+            "Install mpv with Homebrew: brew install mpv"
         } else {
-            "Pasang libmpv, contoh di Ubuntu: sudo apt install libmpv2"
+            "Install libmpv, e.g. on Ubuntu: sudo apt install libmpv2"
         };
         Err(format!(
-            "Tidak dapat memuat libmpv.\n{}\nDetail:\n{}",
+            "Couldn't load libmpv.\n{}\nDetails:\n{}",
             hint,
             errors.join("\n")
         ))
@@ -197,7 +197,7 @@ impl MpvApi {
             ($name:ident, $ty:ty) => {{
                 let sym = unsafe {
                     lib.get::<$ty>(concat!(stringify!($name), "\0").as_bytes())
-                        .map_err(|e| format!("Simbol {} tidak ditemukan: {}", stringify!($name), e))?
+                        .map_err(|e| format!("Symbol {} not found: {}", stringify!($name), e))?
                 };
                 *sym
             }};
@@ -468,7 +468,7 @@ fn candidate_dll_paths() -> Vec<PathBuf> {
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            // Di dalam Hitam.app: Contents/MacOS/hitam -> Contents/Frameworks
+            // Inside Hitam.app: Contents/MacOS/hitam -> Contents/Frameworks
             #[cfg(target_os = "macos")]
             for n in names {
                 paths.push(dir.join("../Frameworks").join(n));
@@ -495,7 +495,7 @@ fn candidate_dll_paths() -> Vec<PathBuf> {
         }
     }
 
-    // Aplikasi GUI di Mac tidak mewarisi PATH/pencarian library Homebrew
+    // GUI apps on macOS don't inherit Homebrew's PATH/library search
     #[cfg(target_os = "macos")]
     for n in names {
         paths.push(Path::new("/opt/homebrew/lib").join(n));
@@ -514,16 +514,16 @@ mod tests {
 
     #[test]
     fn load_and_init_libmpv_dll() {
-        let api = MpvApi::load().expect("gagal memuat libmpv-2.dll");
+        let api = MpvApi::load().expect("failed to load libmpv-2.dll");
         let handle = unsafe { (api.mpv_create)() };
-        assert!(!handle.is_null(), "mpv_create gagal");
+        assert!(!handle.is_null(), "mpv_create failed");
         api.set_option_str(handle, "vo", "null").unwrap();
         api.set_option_str(handle, "ao", "null").unwrap();
         let res = unsafe { (api.mpv_initialize)(handle) };
-        api.check(res).expect("mpv_initialize gagal");
+        api.check(res).expect("mpv_initialize failed");
         let ver = api
             .get_property_str(handle, "mpv-version")
-            .expect("gagal membaca mpv-version");
+            .expect("failed to read mpv-version");
         assert!(ver.contains("mpv"));
         unsafe { (api.mpv_terminate_destroy)(handle) };
     }

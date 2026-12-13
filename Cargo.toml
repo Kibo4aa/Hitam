@@ -1,13 +1,13 @@
 [package]
 name = "hitam"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Kibo4aa/Hitam"
 description = "Hitam - Ultra-lightweight native Win32 + libmpv Direct3D11 video player with lossless FFmpeg trimming"
 
 [features]
-# Tampilan egui (dipakai Mac & Linux) juga bisa dibuild di Windows untuk pengujian
+# The egui front-end (used on macOS & Linux) can also be built on Windows for testing
 egui-ui = ["dep:eframe"]
 
 [dependencies]
@@ -63,7 +63,7 @@ eframe = { version = "0.38.0", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Menerima file dari Finder; versinya mengikuti yang sudah dipakai rfd dan eframe
+# Receiving files from Finder; versions follow the ones rfd and eframe already use
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
