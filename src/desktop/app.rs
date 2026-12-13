@@ -112,6 +112,7 @@ enum VecIcon {
     Muted,
     Trim,
     Fullscreen,
+    Loop,
 }
 
 struct Toast {
@@ -164,6 +165,7 @@ pub struct HitamApp {
     trim_mode: TrimMode,
     trim_include_subs: bool,
     trim_loop_preview: bool,
+    loop_video: bool,
     timeline_drag: TimelineDrag,
 
     toast: Option<Toast>,
@@ -215,6 +217,7 @@ impl HitamApp {
             trim_mode: TrimMode::LosslessCopy,
             trim_include_subs: true,
             trim_loop_preview: false,
+            loop_video: false,
             timeline_drag: TimelineDrag::None,
             toast: None,
             pending_open: None,
@@ -250,6 +253,7 @@ impl HitamApp {
         app.player = player;
         app.init_error = init_error;
         app.pending_open = initial_file;
+        app.loop_video = crate::settings::loop_video();
 
         if let Some(path) = app.pending_open.take() {
             app.open_media_file(path, true);
@@ -560,6 +564,28 @@ impl HitamApp {
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
     }
 
+    /// The video repeats unless the Trim panel is in charge of playback.
+    fn sync_loop(&mut self) {
+        let on = self.loop_video && !self.show_trim && !self.trim_loop_preview;
+        if let Some(p) = self.player.as_mut() {
+            p.set_loop(on);
+        }
+    }
+
+    fn toggle_loop_video(&mut self) {
+        self.loop_video = !self.loop_video;
+        crate::settings::set_loop_video(self.loop_video);
+        self.sync_loop();
+        // A video that already stopped on its last frame starts over right away
+        if let Some(p) = self.player.as_mut() {
+            if self.loop_video && !self.show_trim && p.state.eof_reached {
+                p.seek_absolute(0.0);
+                p.set_pause(false);
+            }
+        }
+        self.show_toast(if self.loop_video { "Loop on" } else { "Loop off" });
+    }
+
     fn toggle_always_on_top(&mut self, ctx: &egui::Context) {
         self.always_on_top = !self.always_on_top;
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.always_on_top {
@@ -816,6 +842,12 @@ impl HitamApp {
         }
         if t_key && !ctrl {
             self.show_trim = !self.show_trim;
+            // The range preview belongs to the Trim panel
+            self.trim_loop_preview &= self.show_trim;
+        }
+        // L: loop the video, or the In-Out range while the Trim panel is open
+        if l_key && !self.show_trim {
+            self.toggle_loop_video();
         }
         if f12 {
             self.take_screenshot();
@@ -931,7 +963,7 @@ impl HitamApp {
                 }
                 toast_msg = Some(format!("Out {}", format_time_short_ms(self.trim_end)));
             }
-            if l_key && player.state.is_loaded {
+            if l_key && self.show_trim && player.state.is_loaded {
                 self.trim_loop_preview = !self.trim_loop_preview;
                 if self.trim_loop_preview {
                     player.seek_absolute(self.trim_start);
@@ -1046,6 +1078,17 @@ impl HitamApp {
                         });
 
                         ui.menu_button(RichText::new("Video").size(11.5).color(CS6_TEXT), |ui| {
+                            if ui
+                                .button(if self.loop_video {
+                                    "Loop Video: ON   L"
+                                } else {
+                                    "Loop Video: OFF   L"
+                                })
+                                .clicked()
+                            {
+                                self.toggle_loop_video();
+                                ui.close();
+                            }
                             ui.add_enabled_ui(state.is_loaded, |ui| {
                                 if ui
                                     .button(format!("Rotate 90° ({}°)   R", state.video_rotate))
@@ -1890,6 +1933,7 @@ impl HitamApp {
         let mut action_sub: Option<Option<i64>> = None;
         let mut action_load_sub = false;
         let mut action_sub_delay: Option<f64> = None;
+        let mut action_loop = false;
 
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), 22.0),
@@ -1948,6 +1992,13 @@ impl HitamApp {
                 }
             });
 
+            if cs6_icon_btn(ui, VecIcon::Loop, self.loop_video, AE_GOLD)
+                .on_hover_text("Loop video (L)")
+                .clicked()
+            {
+                action_loop = true;
+            }
+
             ui.add_space(4.0);
 
             // Signature AE CS6 Sunken Blue LCD Timecode
@@ -1989,6 +2040,7 @@ impl HitamApp {
                         .clicked()
                     {
                         self.show_trim = !self.show_trim;
+                        self.trim_loop_preview &= self.show_trim;
                     }
                 });
 
@@ -2140,6 +2192,9 @@ impl HitamApp {
         }
         if action_load_sub {
             self.open_external_subtitle_dialog();
+        }
+        if action_loop {
+            self.toggle_loop_video();
         }
         if let Some(p) = self.player.as_mut() {
             if action_toggle_pause {
@@ -2627,7 +2682,8 @@ impl HitamApp {
                         ("Left / Right", "Seek 5s (Shift = 1s)"),
                         (", / . or PgUp/Dn", "Previous / Next Frame"),
                         ("B / N (or I / O)", "Set Trim In / Out"),
-                        ("T / L", "Toggle Trim / Loop Trim"),
+                        ("T", "Toggle Trim"),
+                        ("L", "Loop Video (Trim open: loop range)"),
                         ("Ctrl/Cmd + E", "Save Lossless Trim"),
                         ("Up / Down / Scroll", "Volume (M = Mute)"),
                         ("[ / ] / Backspace", "Playback Speed"),
@@ -2909,6 +2965,7 @@ impl eframe::App for HitamApp {
         if advance {
             self.play_next();
         }
+        self.sync_loop();
 
         let desired_title = match (&self.image, &self.player) {
             (Some(v), _) => {
@@ -3326,6 +3383,25 @@ fn paint_vec_icon(painter: &egui::Painter, c: Pos2, icon: VecIcon, col: Color32)
             painter.line_segment([Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], s);
             painter.line_segment([Pos2::new(c.x + 1.5, c.y - 4.0), Pos2::new(c.x + 4.0, c.y - 4.0)], s);
             painter.line_segment([Pos2::new(c.x + 1.5, c.y + 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], s);
+        }
+        VecIcon::Loop => {
+            // Two arrows chasing each other: top one points right, bottom one points left
+            let s = Stroke::new(1.3, col);
+            let at = |dx: f32, dy: f32| Pos2::new(c.x + dx, c.y + dy);
+            painter.line_segment([at(-5.0, -3.0), at(2.0, -3.0)], s);
+            painter.line_segment([at(-5.0, -3.0), at(-5.0, 0.5)], s);
+            painter.add(Shape::convex_polygon(
+                vec![at(1.5, -5.8), at(5.5, -3.0), at(1.5, -0.2)],
+                col,
+                Stroke::NONE,
+            ));
+            painter.line_segment([at(-2.0, 3.0), at(5.0, 3.0)], s);
+            painter.line_segment([at(5.0, -0.5), at(5.0, 3.0)], s);
+            painter.add(Shape::convex_polygon(
+                vec![at(-1.5, 0.2), at(-1.5, 5.8), at(-5.5, 3.0)],
+                col,
+                Stroke::NONE,
+            ));
         }
         VecIcon::Fullscreen => {
             let s = Stroke::new(1.4, col);

@@ -56,6 +56,7 @@ sudo apt install ./hitam_<version>_amd64.deb
   - Default **Lossless Copy (`-c copy`)** mode: instant, no re-encode, **original bitrate, resolution, codecs, audio, subtitles and MKV fonts kept**.
   - Optional **Frame Accurate** mode: cuts between keyframes while keeping the source resolution and matching its bitrate.
   - **Trim loop preview (`L`)** and an automatic resolution/bitrate check of the result with `ffprobe`.
+- **Loop video**: the loop button next to the playback controls (or `L`) repeats the video without a gap. The choice is remembered, so every video you open loops until you turn it off.
 - **Auto-update from GitHub Releases**:
   - Checks for a new release in the background at startup (or manually via **`Help` → `Check GitHub for Updates`** on Windows).
   - When there is one, you get the changelog. Windows downloads and installs the new `.msi` for you; macOS and Linux open the download page.
@@ -71,7 +72,7 @@ sudo apt install ./hitam_<version>_amd64.deb
 | `,` / `.` or `PgUp` / `PgDn` | Previous / next frame |
 | `B` / `I` | Set trim In |
 | `N` / `O` | Set trim Out |
-| `L` | Loop the work area |
+| `L` | Loop the video (with the trim bar open: loop the In-Out range) |
 | `Ctrl+E` | Save a lossless trim |
 | `T` | Show / hide the trim bar |
 | `↑` / `↓` / Scroll | Volume +5% / -5% |

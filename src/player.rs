@@ -201,6 +201,7 @@ pub struct MpvPlayer {
     wakeup_signal: Arc<WakeupSignal>,
     wakeup_raw: *const WakeupSignal,
     pub state: PlayerState,
+    looping: bool,
     destroyed: bool,
 }
 
@@ -310,6 +311,7 @@ impl MpvPlayer {
             wakeup_signal,
             wakeup_raw,
             state: PlayerState::default(),
+            looping: false,
             destroyed: false,
         })
     }
@@ -381,6 +383,14 @@ impl MpvPlayer {
     pub fn set_pause(&mut self, paused: bool) {
         if self.api.set_property_flag(self.handle, "pause", paused).is_ok() {
             self.state.paused = paused;
+        }
+    }
+
+    /// Repeat the file without a gap, including files opened later, until switched off.
+    pub fn set_loop(&mut self, on: bool) {
+        let value = if on { "inf" } else { "no" };
+        if on != self.looping && self.api.set_property_str(self.handle, "loop-file", value).is_ok() {
+            self.looping = on;
         }
     }
 
