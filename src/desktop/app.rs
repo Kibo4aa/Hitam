@@ -60,15 +60,15 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "m4a", "wma", "alac", "aiff", "gif",
 ];
 
-/// Di Mac tombol pintasan memakai Cmd.
+/// Shortcuts use Cmd on macOS.
 const MOD_KEY: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
 
-/// Dialog Mac menggabungkan semua filter dan tidak mengenal "*".
+/// The macOS dialog merges all filters and doesn't understand "*".
 fn with_all_files(dialog: rfd::FileDialog) -> rfd::FileDialog {
     if cfg!(target_os = "macos") {
         dialog
     } else {
-        dialog.add_filter("Semua File", &["*"])
+        dialog.add_filter("All Files", &["*"])
     }
 }
 
@@ -77,9 +77,9 @@ fn media_dialog(title: &str) -> rfd::FileDialog {
     with_all_files(
         rfd::FileDialog::new()
             .set_title(title)
-            .add_filter("Semua yang didukung", &all)
+            .add_filter("All Supported", &all)
             .add_filter("Video / Audio", MEDIA_EXTENSIONS)
-            .add_filter("Gambar", IMAGE_EXTENSIONS),
+            .add_filter("Images", IMAGE_EXTENSIONS),
     )
 }
 
@@ -120,7 +120,7 @@ struct Toast {
 }
 
 pub struct HitamApp {
-    // renderer harus dilepas sebelum player
+    // the renderer must be dropped before the player
     renderer: Option<Arc<Mutex<VideoRenderer>>>,
     player: Option<MpvPlayer>,
     image: Option<image_view::ImageView>,
@@ -171,7 +171,7 @@ pub struct HitamApp {
     last_window_title: String,
 }
 
-/// Sinyal yang membangunkan egui dari thread lain.
+/// Signal that wakes egui from other threads.
 fn repaint_signal(ctx: &egui::Context) -> Arc<WakeupSignal> {
     let ctx = ctx.clone();
     WakeupSignal::from_fn(move || ctx.request_repaint())
@@ -241,7 +241,7 @@ impl HitamApp {
             _ => (
                 None,
                 None,
-                Some("Backend OpenGL (glow) tidak tersedia pada eframe.".to_string()),
+                Some("eframe's OpenGL (glow) backend isn't available.".to_string()),
             ),
         };
 
@@ -276,7 +276,7 @@ impl HitamApp {
     }
 
     fn open_file_dialog(&mut self) {
-        let mut dialog = media_dialog("Buka Video / Audio / Gambar");
+        let mut dialog = media_dialog("Open Video / Audio / Image");
         if let Some(cur) = self.current_path().as_deref().and_then(|p| p.parent()) {
             dialog = dialog.set_directory(cur);
         }
@@ -312,7 +312,7 @@ impl HitamApp {
     }
 
     fn add_files_to_playlist_dialog(&mut self) {
-        if let Some(files) = media_dialog("Tambah ke Playlist").pick_files() {
+        if let Some(files) = media_dialog("Add to Playlist").pick_files() {
             let was_empty = self.playlist.is_empty();
             for f in files {
                 if !self.playlist.contains(&f) {
@@ -327,7 +327,7 @@ impl HitamApp {
 
     fn open_external_subtitle_dialog(&mut self) {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Muat File Subtitle")
+            .set_title("Load Subtitle File")
             .add_filter("Subtitle", SUBTITLE_EXTENSIONS);
         dialog = with_all_files(dialog);
         if let Some(cur) = self
@@ -344,8 +344,8 @@ impl HitamApp {
                 .as_mut()
                 .map(|p| p.add_external_sub(&sub_path));
             match res {
-                Some(Ok(())) => self.show_toast("Subtitle dimuat"),
-                Some(Err(e)) => self.show_toast(format!("Gagal: {}", e)),
+                Some(Ok(())) => self.show_toast("Subtitle loaded"),
+                Some(Err(e)) => self.show_toast(format!("Failed: {}", e)),
                 None => {}
             }
         }
@@ -356,8 +356,8 @@ impl HitamApp {
             if let Some(player) = self.player.as_mut() {
                 if player.state.is_loaded {
                     match player.add_external_sub(&path) {
-                        Ok(()) => self.show_toast("Subtitle dimuat"),
-                        Err(e) => self.show_toast(format!("Gagal: {}", e)),
+                        Ok(()) => self.show_toast("Subtitle loaded"),
+                        Err(e) => self.show_toast(format!("Failed: {}", e)),
                     }
                     return;
                 }
@@ -397,7 +397,7 @@ impl HitamApp {
     }
 
     fn populate_playlist_from_folder(&mut self, target: &Path) {
-        // Gambar dijelajahi bersama gambar, media bersama media
+        // Browse images with images, media with media
         let wanted: fn(&Path) -> bool = if is_image_file(target) {
             is_image_file
         } else {
@@ -480,8 +480,8 @@ impl HitamApp {
         let ts = format_time_compact(player.state.time_pos).replace(':', "-");
         let out_path = base_dir.join(format!("{}_snap_{}.png", stem, ts));
         match player.take_screenshot(&out_path) {
-            Ok(()) => self.show_toast("Snapshot PNG disimpan"),
-            Err(e) => self.show_toast(format!("Snapshot gagal: {}", e)),
+            Ok(()) => self.show_toast("PNG snapshot saved"),
+            Err(e) => self.show_toast(format!("Snapshot failed: {}", e)),
         }
     }
 
@@ -490,7 +490,7 @@ impl HitamApp {
             return;
         };
         let Some(input_path) = player.state.source_path.clone() else {
-            self.show_toast("Trim hanya untuk file lokal.");
+            self.show_toast("Trim works on local files only.");
             return;
         };
 
@@ -509,10 +509,10 @@ impl HitamApp {
             .unwrap_or("mp4");
 
         let save_path = rfd::FileDialog::new()
-            .set_title("Simpan Trim")
+            .set_title("Save Trim")
             .set_directory(&default_dir)
             .set_file_name(&default_name)
-            .add_filter(&format!("Format Asli (.{})", orig_ext), &[orig_ext])
+            .add_filter(&format!("Original Format (.{})", orig_ext), &[orig_ext])
             .add_filter("Matroska (.mkv)", &["mkv"])
             .add_filter("MP4 (.mp4)", &["mp4"]);
         let save_path = with_all_files(save_path).save_file();
@@ -522,7 +522,7 @@ impl HitamApp {
         };
 
         if output_path == input_path {
-            self.show_toast("Tujuan tidak boleh menimpa file asli.");
+            self.show_toast("The output can't overwrite the original file.");
             return;
         }
 
@@ -577,7 +577,7 @@ impl HitamApp {
     fn trigger_manual_update_check(&mut self) {
         self.update_feedback_handled = false;
         self.update_prompted_tag = None;
-        self.show_toast("Memeriksa update...");
+        self.show_toast("Checking for updates...");
         self.updater
             .check_for_updates(true, Arc::clone(&self.update_wakeup));
     }
@@ -630,7 +630,7 @@ impl HitamApp {
         for sub in sub_paths {
             if let Some(player) = self.player.as_mut() {
                 if player.state.is_loaded && player.add_external_sub(&sub).is_ok() {
-                    self.show_toast("Subtitle dimuat");
+                    self.show_toast("Subtitle loaded");
                 }
             }
         }
@@ -809,7 +809,7 @@ impl HitamApp {
                 self.right_dock_tab = RightDockTab::Info;
             }
         }
-        // Saat gambar terbuka, tombol lainnya milik mode gambar
+        // While an image is open, the other keys belong to image mode
         if self.image.is_some() {
             self.image_shortcuts(ctx);
             return;
@@ -1003,27 +1003,27 @@ impl HitamApp {
                         ui.visuals_mut().button_frame = false;
 
                         ui.menu_button(RichText::new("File").size(11.5).color(CS6_TEXT), |ui| {
-                            if ui.button(format!("Buka File...   {MOD_KEY}+O")).clicked() {
+                            if ui.button(format!("Open File...   {MOD_KEY}+O")).clicked() {
                                 self.open_file_dialog();
                                 ui.close();
                             }
-                            if ui.button(format!("Buka URL...   {MOD_KEY}+U")).clicked() {
+                            if ui.button(format!("Open URL...   {MOD_KEY}+U")).clicked() {
                                 self.show_url_dialog = true;
                                 ui.close();
                             }
                             ui.separator();
                             if self.image.is_some()
-                                && ui.button(format!("Simpan Gambar...   {MOD_KEY}+S")).clicked()
+                                && ui.button(format!("Save Image...   {MOD_KEY}+S")).clicked()
                             {
                                 self.save_image();
                                 ui.close();
                             }
                             ui.add_enabled_ui(state.is_loaded, |ui| {
-                                if ui.button("Muat Subtitle...").clicked() {
+                                if ui.button("Load Subtitle...").clicked() {
                                     self.open_external_subtitle_dialog();
                                     ui.close();
                                 }
-                                if ui.button(format!("Simpan Trim...   {MOD_KEY}+E")).clicked() {
+                                if ui.button(format!("Save Trim...   {MOD_KEY}+E")).clicked() {
                                     self.trigger_trim_export();
                                     ui.close();
                                 }
@@ -1034,13 +1034,13 @@ impl HitamApp {
                             });
                             if let Some(src) = self.current_path() {
                                 ui.separator();
-                                if ui.button("Buka Folder File").clicked() {
+                                if ui.button("Open File Location").clicked() {
                                     reveal_in_explorer(&src);
                                     ui.close();
                                 }
                             }
                             ui.separator();
-                            if ui.button("Keluar").clicked() {
+                            if ui.button("Quit").clicked() {
                                 ctx.send_viewport_cmd(ViewportCommand::Close);
                             }
                         });
@@ -1048,7 +1048,7 @@ impl HitamApp {
                         ui.menu_button(RichText::new("Video").size(11.5).color(CS6_TEXT), |ui| {
                             ui.add_enabled_ui(state.is_loaded, |ui| {
                                 if ui
-                                    .button(format!("Putar 90° ({}°)   R", state.video_rotate))
+                                    .button(format!("Rotate 90° ({}°)   R", state.video_rotate))
                                     .clicked()
                                 {
                                     if let Some(p) = self.player.as_mut() {
@@ -1095,7 +1095,7 @@ impl HitamApp {
                         });
 
                         ui.menu_button(RichText::new("Help").size(11.5).color(CS6_TEXT), |ui| {
-                            if ui.button("Pintasan Keyboard").clicked() {
+                            if ui.button("Keyboard Shortcuts").clicked() {
                                 self.show_shortcuts_dialog = true;
                                 ui.close();
                             }
@@ -1103,7 +1103,7 @@ impl HitamApp {
                             let busy = self.updater.is_busy();
                             ui.add_enabled_ui(!busy, |ui| {
                                 if ui
-                                    .button(format!("Cek Update (v{})", CURRENT_VERSION))
+                                    .button(format!("Check for Updates (v{})", CURRENT_VERSION))
                                     .clicked()
                                 {
                                     self.trigger_manual_update_check();
@@ -1168,7 +1168,7 @@ impl HitamApp {
                         let info_active =
                             self.show_right_dock && self.right_dock_tab == RightDockTab::Info;
                         if cs6_btn(ui, "Info", info_active, AE_GOLD)
-                            .on_hover_text("Detail Media (Tab)")
+                            .on_hover_text("Media Details (Tab)")
                             .clicked()
                         {
                             if info_active {
@@ -1219,7 +1219,7 @@ impl HitamApp {
                                 }
                             }
                             UpdateState::ReadyToInstall { .. } => {
-                                if cs6_btn(ui, "Pasang Update", true, AE_GREEN).clicked() {
+                                if cs6_btn(ui, "Install Update", true, AE_GREEN).clicked() {
                                     self.show_update_dialog = true;
                                 }
                             }
@@ -1330,7 +1330,7 @@ impl HitamApp {
                                             ),
                                             |ui| {
                                                 ui.label(
-                                                    RichText::new("Kosong")
+                                                    RichText::new("Empty")
                                                         .size(11.0)
                                                         .color(CS6_TEXT_DIM),
                                                 );
@@ -1430,7 +1430,7 @@ impl HitamApp {
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         cs6_info_row(ui, "File", &truncate_text(&st.title, 24));
-                                        cs6_info_row(ui, "Resolusi", &info.resolution_label());
+                                        cs6_info_row(ui, "Resolution", &info.resolution_label());
                                         cs6_info_row(ui, "FPS", &format!("{:.2}", info.fps));
                                         cs6_info_row(
                                             ui,
@@ -1454,10 +1454,10 @@ impl HitamApp {
                                         );
                                         cs6_info_row(
                                             ui,
-                                            "Ukuran",
+                                            "Size",
                                             &format_bytes(info.file_size.max(0) as u64),
                                         );
-                                        cs6_info_row(ui, "Versi", &format!("v{}", CURRENT_VERSION));
+                                        cs6_info_row(ui, "Version", &format!("v{}", CURRENT_VERSION));
                                     });
                             }
                         }
@@ -1905,7 +1905,7 @@ impl HitamApp {
 
             ui.add_enabled_ui(has_prev, |ui| {
                 if cs6_icon_btn(ui, VecIcon::Prev, false, AE_BLUE)
-                    .on_hover_text("Sebelumnya")
+                    .on_hover_text("Previous")
                     .clicked()
                 {
                     action_prev = true;
@@ -1914,7 +1914,7 @@ impl HitamApp {
 
             ui.add_enabled_ui(state.is_loaded, |ui| {
                 if cs6_icon_btn(ui, VecIcon::FrameBack, false, AE_BLUE)
-                    .on_hover_text("Mundur 1 Frame (, / PgUp)")
+                    .on_hover_text("Back 1 Frame (, / PgUp)")
                     .clicked()
                 {
                     action_frame_back = true;
@@ -1932,7 +1932,7 @@ impl HitamApp {
                     action_toggle_pause = true;
                 }
                 if cs6_icon_btn(ui, VecIcon::FrameFwd, false, AE_BLUE)
-                    .on_hover_text("Maju 1 Frame (. / PgDn)")
+                    .on_hover_text("Forward 1 Frame (. / PgDn)")
                     .clicked()
                 {
                     action_frame_fwd = true;
@@ -1941,7 +1941,7 @@ impl HitamApp {
 
             ui.add_enabled_ui(has_next, |ui| {
                 if cs6_icon_btn(ui, VecIcon::Next, false, AE_BLUE)
-                    .on_hover_text("Berikutnya")
+                    .on_hover_text("Next")
                     .clicked()
                 {
                     action_next = true;
@@ -1985,7 +1985,7 @@ impl HitamApp {
                 // Trim toggle button (clean vector scissors + label)
                 ui.add_enabled_ui(state.is_loaded, |ui| {
                     if cs6_trim_toggle_btn(ui, self.show_trim)
-                        .on_hover_text("Buka / Tutup Lossless Trim (T)")
+                        .on_hover_text("Show / Hide Lossless Trim (T)")
                         .clicked()
                     {
                         self.show_trim = !self.show_trim;
@@ -2028,7 +2028,7 @@ impl HitamApp {
                             }
                         }
                         ui.separator();
-                        if ui.button("+ Muat Subtitle...").clicked() {
+                        if ui.button("+ Load Subtitle...").clicked() {
                             action_load_sub = true;
                             ui.close();
                         }
@@ -2196,7 +2196,7 @@ impl HitamApp {
                         ui.spacing_mut().item_spacing.x = 4.0;
 
                     if cs6_btn(ui, "In [B]", false, AE_GOLD)
-                        .on_hover_text("Set awal potongan ke posisi saat ini (B / I)")
+                        .on_hover_text("Set trim start to the current position (B / I)")
                         .clicked()
                     {
                         self.trim_start = state.time_pos.clamp(0.0, duration);
@@ -2205,14 +2205,14 @@ impl HitamApp {
                         }
                     }
                     if cs6_time_pill(ui, &format_time_short_ms(self.trim_start))
-                        .on_hover_text("Lompat ke titik In")
+                        .on_hover_text("Jump to the In point")
                         .clicked()
                     {
                         seek_to = Some(self.trim_start);
                     }
 
                     if cs6_btn(ui, "Out [N]", false, AE_GOLD)
-                        .on_hover_text("Set akhir potongan ke posisi saat ini (N / O)")
+                        .on_hover_text("Set trim end to the current position (N / O)")
                         .clicked()
                     {
                         self.trim_end = state.time_pos.clamp(0.0, duration);
@@ -2221,7 +2221,7 @@ impl HitamApp {
                         }
                     }
                     if cs6_time_pill(ui, &format_time_short_ms(self.trim_end))
-                        .on_hover_text("Lompat ke titik Out")
+                        .on_hover_text("Jump to the Out point")
                         .clicked()
                     {
                         seek_to = Some(self.trim_end);
@@ -2238,7 +2238,7 @@ impl HitamApp {
                     cs6_vsep(ui);
 
                     if cs6_btn(ui, "Loop", self.trim_loop_preview, AE_GOLD)
-                        .on_hover_text("Putar berulang rentang trim (L)")
+                        .on_hover_text("Loop the trim range (L)")
                         .clicked()
                     {
                         self.trim_loop_preview = !self.trim_loop_preview;
@@ -2260,19 +2260,19 @@ impl HitamApp {
                     egui::ComboBox::from_id_salt("cs6_trim_mode_min")
                         .width(116.0)
                         .selected_text(match self.trim_mode {
-                            TrimMode::LosslessCopy => "Lossless (Asli)",
-                            TrimMode::FrameAccurateMatchBitrate => "Presisi Frame",
+                            TrimMode::LosslessCopy => "Lossless Copy",
+                            TrimMode::FrameAccurateMatchBitrate => "Frame Accurate",
                         })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 &mut self.trim_mode,
                                 TrimMode::LosslessCopy,
-                                "Lossless (Asli · Instan)",
+                                "Lossless Copy (Instant)",
                             );
                             ui.selectable_value(
                                 &mut self.trim_mode,
                                 TrimMode::FrameAccurateMatchBitrate,
-                                "Presisi Frame (Bitrate Asli)",
+                                "Frame Accurate (Original Bitrate)",
                             );
                         });
 
@@ -2286,7 +2286,7 @@ impl HitamApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_enabled_ui(can_trim, |ui| {
                             let btn = egui::Button::new(
-                                RichText::new("  Simpan Trim...  ")
+                                RichText::new("  Save Trim...  ")
                                     .strong()
                                     .size(11.0)
                                     .color(Color32::from_rgb(18, 14, 8)),
@@ -2296,7 +2296,7 @@ impl HitamApp {
                             .corner_radius(CornerRadius::same(2));
                             if ui
                                 .add(btn)
-                                .on_hover_text("Potong dengan bitrate & resolusi asli terjaga (Ctrl+E)")
+                                .on_hover_text("Trim while keeping the original bitrate & resolution (Ctrl+E)")
                                 .clicked()
                             {
                                 do_export = true;
@@ -2304,7 +2304,7 @@ impl HitamApp {
                         });
                         if self.trimmer.ffmpeg_path.is_none() {
                             ui.label(
-                                RichText::new("FFmpeg tidak ditemukan")
+                                RichText::new("FFmpeg not found")
                                     .size(10.5)
                                     .color(AE_RED),
                             );
@@ -2348,7 +2348,7 @@ impl HitamApp {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             let mut msg = format!(
-                                "Selesai ({:.1}s) · {}",
+                                "Done ({:.1}s) · {}",
                                 elapsed_secs,
                                 format_bytes(output_size_bytes)
                             );
@@ -2366,7 +2366,7 @@ impl HitamApp {
                                 }
                             }
                             ui.label(RichText::new(msg).monospace().size(10.5).color(AE_GREEN));
-                            if cs6_btn(ui, "Putar", false, AE_BLUE).clicked() {
+                            if cs6_btn(ui, "Play", false, AE_BLUE).clicked() {
                                 play_output = Some(output_path.clone());
                             }
                             if cs6_btn(ui, "Folder", false, AE_BLUE).clicked() {
@@ -2381,7 +2381,7 @@ impl HitamApp {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new(format!("Gagal: {}", error))
+                                RichText::new(format!("Failed: {}", error))
                                     .size(10.5)
                                     .color(AE_RED),
                             );
@@ -2393,7 +2393,7 @@ impl HitamApp {
                     TrimStatus::Cancelled => {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Dibatalkan.").size(10.5).color(CS6_TEXT_DIM));
+                            ui.label(RichText::new("Cancelled.").size(10.5).color(CS6_TEXT_DIM));
                             if cs6_btn(ui, "x", false, AE_BLUE).clicked() {
                                 self.trimmer.reset_status();
                             }
@@ -2430,7 +2430,7 @@ impl HitamApp {
             .show(ui, |ui| {
                 let available = ui.available_rect_before_wrap();
 
-                // Gambar tetap bisa dibuka walau libmpv tidak terpasang
+                // Images still open when libmpv isn't installed
                 if self.image.is_some() {
                     self.draw_image(ui, ctx, available);
                     return;
@@ -2535,7 +2535,7 @@ impl HitamApp {
                         .inner_margin(Margin::symmetric(20, 12))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("Lepas file untuk membuka")
+                                RichText::new("Drop a file to open it")
                                     .strong()
                                     .size(13.0)
                                     .color(AE_GOLD),
@@ -2574,7 +2574,7 @@ impl HitamApp {
         if self.show_url_dialog {
             let mut open = self.show_url_dialog;
             let mut submit = false;
-            egui::Window::new("Buka URL Stream")
+            egui::Window::new("Open Stream URL")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -2592,10 +2592,10 @@ impl HitamApp {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if cs6_btn(ui, "Putar", true, AE_BLUE).clicked() {
+                            if cs6_btn(ui, "Play", true, AE_BLUE).clicked() {
                                 submit = true;
                             }
-                            if cs6_btn(ui, "Batal", false, AE_BLUE).clicked() {
+                            if cs6_btn(ui, "Cancel", false, AE_BLUE).clicked() {
                                 self.show_url_dialog = false;
                             }
                         });
@@ -2615,7 +2615,7 @@ impl HitamApp {
 
         if self.show_shortcuts_dialog {
             let mut open = self.show_shortcuts_dialog;
-            egui::Window::new("Pintasan Keyboard")
+            egui::Window::new("Keyboard Shortcuts")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -2625,19 +2625,19 @@ impl HitamApp {
                     let rows = [
                         ("Space", "Play / Pause"),
                         ("Left / Right", "Seek 5s (Shift = 1s)"),
-                        (", / . atau PgUp/Dn", "Frame Mundur / Maju"),
-                        ("B / N (atau I / O)", "Set Trim In / Out"),
+                        (", / . or PgUp/Dn", "Previous / Next Frame"),
+                        ("B / N (or I / O)", "Set Trim In / Out"),
                         ("T / L", "Toggle Trim / Loop Trim"),
-                        ("Ctrl/Cmd + E", "Simpan Trim Lossless"),
+                        ("Ctrl/Cmd + E", "Save Lossless Trim"),
                         ("Up / Down / Scroll", "Volume (M = Mute)"),
-                        ("[ / ] / Backspace", "Kecepatan Putar"),
+                        ("[ / ] / Backspace", "Playback Speed"),
                         ("S / Z / X", "Subtitle / Delay"),
                         ("P / Tab / F", "Playlist / Info / Fullscreen"),
-                        ("F12 / R", "Snapshot PNG / Putar 90°"),
-                        ("Gambar: C / Enter", "Crop / Potong"),
-                        ("Gambar: R / H / V", "Putar / Balik"),
-                        ("Gambar: 0 / 1", "Pas jendela / 100%"),
-                        ("Gambar: Ctrl/Cmd+S, Z", "Simpan / Undo"),
+                        ("F12 / R", "PNG Snapshot / Rotate 90°"),
+                        ("Image: C / Enter", "Crop / Apply"),
+                        ("Image: R / H / V", "Rotate / Flip"),
+                        ("Image: 0 / 1", "Fit Window / 100%"),
+                        ("Image: Ctrl/Cmd+S, Z", "Save / Undo"),
                     ];
                     for (k, v) in rows {
                         cs6_info_row(ui, k, v);
@@ -2669,14 +2669,14 @@ impl HitamApp {
                     manual: true,
                 } => {
                     self.update_feedback_handled = true;
-                    self.show_toast(format!("Hitam v{} sudah terbaru", current));
+                    self.show_toast(format!("Hitam v{} is up to date", current));
                 }
                 UpdateState::Error {
                     message,
                     manual: true,
                 } => {
                     self.update_feedback_handled = true;
-                    self.show_toast(format!("Cek update gagal: {}", message));
+                    self.show_toast(format!("Update check failed: {}", message));
                 }
                 _ => {}
             }
@@ -2687,7 +2687,7 @@ impl HitamApp {
                 self.update_install_launched = true;
                 match launch_msi_installer(msi_path) {
                     Ok(()) => {
-                        self.show_toast("Membuka installer...");
+                        self.show_toast("Opening the installer...");
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
                     Err(e) => self.show_toast(e),
@@ -2702,7 +2702,7 @@ impl HitamApp {
         let mut open = self.show_update_dialog;
         let cur_ver = effective_current_version();
 
-        egui::Window::new("Pembaruan Hitam")
+        egui::Window::new("Hitam Update")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -2753,14 +2753,14 @@ impl HitamApp {
                         }
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            // Installer MSI hanya untuk Windows; Mac/Linux lewat halaman rilis
+                            // The MSI installer is Windows-only; macOS/Linux go to the release page
                             if !cfg!(windows) {
-                                if cs6_btn(ui, "Buka Halaman Unduhan", true, AE_GREEN).clicked() {
+                                if cs6_btn(ui, "Open Download Page", true, AE_GREEN).clicked() {
                                     open_url_in_browser(&rel.html_url);
                                 }
                             } else if rel.msi_download_url.is_some() {
                                 let btn = egui::Button::new(
-                                    RichText::new("  Unduh & Pasang Update (.msi)  ")
+                                    RichText::new("  Download & Install Update (.msi)  ")
                                         .strong()
                                         .size(11.5)
                                         .color(Color32::from_rgb(12, 22, 14)),
@@ -2778,7 +2778,7 @@ impl HitamApp {
                                 open_url_in_browser(&rel.html_url);
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if cs6_btn(ui, "Nanti", false, AE_BLUE).clicked() {
+                                if cs6_btn(ui, "Later", false, AE_BLUE).clicked() {
                                     self.show_update_dialog = false;
                                 }
                             });
@@ -2795,7 +2795,7 @@ impl HitamApp {
                             0.0
                         };
                         ui.label(
-                            RichText::new(format!("Mengunduh v{}...", release.version))
+                            RichText::new(format!("Downloading v{}...", release.version))
                                 .size(12.5)
                                 .color(CS6_TEXT_BRIGHT),
                         );
@@ -2818,19 +2818,19 @@ impl HitamApp {
                         );
                         ui.add_space(8.0);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if cs6_btn(ui, "Batal", false, AE_RED).clicked() {
+                            if cs6_btn(ui, "Cancel", false, AE_RED).clicked() {
                                 self.updater.cancel();
                             }
                         });
                     }
                     UpdateState::ReadyToInstall { release, msi_path } => {
                         ui.label(
-                            RichText::new(format!("Hitam v{} siap dipasang.", release.version))
+                            RichText::new(format!("Hitam v{} is ready to install.", release.version))
                                 .color(AE_GREEN),
                         );
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            if cs6_btn(ui, "Pasang Sekarang", true, AE_GREEN).clicked() {
+                            if cs6_btn(ui, "Install Now", true, AE_GREEN).clicked() {
                                 if launch_msi_installer(&msi_path).is_ok() {
                                     ctx.send_viewport_cmd(ViewportCommand::Close);
                                 }
@@ -2843,13 +2843,13 @@ impl HitamApp {
                     UpdateState::Error { message, .. } => {
                         ui.label(RichText::new(message).color(AE_RED).size(11.5));
                         ui.add_space(8.0);
-                        if cs6_btn(ui, "Coba Lagi", false, AE_BLUE).clicked() {
+                        if cs6_btn(ui, "Try Again", false, AE_BLUE).clicked() {
                             self.trigger_manual_update_check();
                         }
                     }
                     _ => {
                         ui.label(
-                            RichText::new(format!("Hitam v{} sudah terbaru.", cur_ver))
+                            RichText::new(format!("Hitam v{} is up to date.", cur_ver))
                                 .color(AE_GREEN),
                         );
                     }
@@ -2863,7 +2863,7 @@ impl HitamApp {
 }
 
 impl eframe::App for HitamApp {
-    // Dipanggil juga saat jendela diminimalkan, jadi auto-lanjut playlist tetap jalan
+    // Also runs while minimized, so the playlist keeps auto-advancing
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.trim_wakeup.clear();
         self.update_wakeup.clear();
@@ -2874,7 +2874,7 @@ impl eframe::App for HitamApp {
         if let Some(player) = self.player.as_mut() {
             let newly_loaded = player.poll_events().newly_loaded;
             if self.image.is_some() {
-                // Event sisa dari video sebelumnya diabaikan
+                // Ignore leftover events from the previous video
                 player.state.is_loaded = false;
             }
             if newly_loaded {
@@ -2926,7 +2926,7 @@ impl eframe::App for HitamApp {
             ctx.send_viewport_cmd(ViewportCommand::Title(desired_title));
         }
 
-        // Tahan penutupan bila gambar belum disimpan
+        // Hold the window close while the image has unsaved changes
         if ctx.input(|i| i.viewport().close_requested()) && self.image_is_dirty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));

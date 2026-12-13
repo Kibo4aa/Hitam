@@ -186,7 +186,7 @@ impl UpdateController {
                 .unwrap_or_else(|| format!("Hitam-{}-x64.msi", release.version));
             let update_dir = std::env::temp_dir().join("Hitam-Update");
             if let Err(e) = std::fs::create_dir_all(&update_dir) {
-                set_error(&state_arc, format!("Gagal membuat folder sementara: {}", e), true);
+                set_error(&state_arc, format!("Failed to create a temporary folder: {}", e), true);
                 wakeup.notify();
                 return;
             }
@@ -202,7 +202,7 @@ impl UpdateController {
             {
                 Ok(r) => r,
                 Err(e) => {
-                    set_error(&state_arc, format!("Gagal mengunduh update: {}", e), true);
+                    set_error(&state_arc, format!("Failed to download the update: {}", e), true);
                     wakeup.notify();
                     return;
                 }
@@ -213,7 +213,7 @@ impl UpdateController {
             let mut file = match File::create(&part_path) {
                 Ok(f) => f,
                 Err(e) => {
-                    set_error(&state_arc, format!("Gagal menyimpan file MSI: {}", e), true);
+                    set_error(&state_arc, format!("Failed to save the MSI file: {}", e), true);
                     wakeup.notify();
                     return;
                 }
@@ -240,7 +240,7 @@ impl UpdateController {
                         if let Err(e) = file.write_all(&buf[..n]) {
                             drop(file);
                             let _ = std::fs::remove_file(&part_path);
-                            set_error(&state_arc, format!("Gagal menulis file MSI: {}", e), true);
+                            set_error(&state_arc, format!("Failed to write the MSI file: {}", e), true);
                             wakeup.notify();
                             return;
                         }
@@ -260,7 +260,7 @@ impl UpdateController {
                     Err(e) => {
                         drop(file);
                         let _ = std::fs::remove_file(&part_path);
-                        set_error(&state_arc, format!("Koneksi terputus saat mengunduh: {}", e), true);
+                        set_error(&state_arc, format!("Connection lost while downloading: {}", e), true);
                         wakeup.notify();
                         return;
                     }
@@ -272,7 +272,7 @@ impl UpdateController {
 
             let _ = std::fs::remove_file(&final_path);
             if let Err(e) = std::fs::rename(&part_path, &final_path) {
-                set_error(&state_arc, format!("Gagal menyiapkan file MSI: {}", e), true);
+                set_error(&state_arc, format!("Failed to prepare the MSI file: {}", e), true);
                 wakeup.notify();
                 return;
             }
@@ -317,13 +317,13 @@ pub fn fetch_latest_release() -> Result<Option<ReleaseInfo>, String> {
     {
         Ok(r) => r,
         Err(ureq::Error::StatusCode(404)) => return Ok(None),
-        Err(e) => return Err(format!("Tidak dapat terhubung ke GitHub: {}", e)),
+        Err(e) => return Err(format!("Couldn't connect to GitHub: {}", e)),
     };
 
     let body = resp
         .body_mut()
         .read_to_string()
-        .map_err(|e| format!("Gagal membaca respons GitHub: {}", e))?;
+        .map_err(|e| format!("Failed to read GitHub's response: {}", e))?;
 
     parse_github_release_json(&body).map(Some)
 }
@@ -350,7 +350,7 @@ struct GhAsset {
 
 pub fn parse_github_release_json(json_str: &str) -> Result<ReleaseInfo, String> {
     let gh: GhRelease = serde_json::from_str(json_str)
-        .map_err(|e| format!("Format JSON rilis GitHub tidak valid: {}", e))?;
+        .map_err(|e| format!("Invalid GitHub release JSON: {}", e))?;
 
     let version = gh
         .tag_name
@@ -416,13 +416,13 @@ pub fn launch_msi_installer(msi_path: &Path) -> Result<(), String> {
             .arg("/i")
             .arg(msi_path)
             .spawn()
-            .map_err(|e| format!("Gagal membuka installer MSI: {}", e))?;
+            .map_err(|e| format!("Failed to open the MSI installer: {}", e))?;
         Ok(())
     }
     #[cfg(not(windows))]
     {
         let _ = msi_path;
-        Err("Installer MSI hanya didukung di Windows.".to_string())
+        Err("The MSI installer is only supported on Windows.".to_string())
     }
 }
 
@@ -463,7 +463,7 @@ mod tests {
         let sample = r#"{
             "tag_name": "v0.2.0",
             "name": "Hitam v0.2.0",
-            "body": "- Trim lebih cepat\n- Perbaikan bug",
+            "body": "- Faster trim\n- Bug fixes",
             "html_url": "https://github.com/Kibo4aa/Hitam/releases/tag/v0.2.0",
             "assets": [
                 {
@@ -478,7 +478,7 @@ mod tests {
                 }
             ]
         }"#;
-        let rel = parse_github_release_json(sample).expect("parse gagal");
+        let rel = parse_github_release_json(sample).expect("parse failed");
         assert_eq!(rel.version, "0.2.0");
         assert_eq!(rel.msi_name.as_deref(), Some("Hitam-0.2.0-x64.msi"));
         assert_eq!(

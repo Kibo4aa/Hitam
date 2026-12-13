@@ -1,17 +1,17 @@
-//! Dokumen gambar (dipakai semua platform): decode, operasi edit, dan simpan.
+//! Image document (used on every platform): decoding, edit operations and saving.
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage, imageops};
 use std::path::{Path, PathBuf};
 
-/// GIF sengaja tidak ada di sini: diputar libmpv supaya animasinya jalan.
+/// GIF is left out on purpose: libmpv plays it, so animations work.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "jfif", "bmp", "webp", "tif", "tiff", "ico",
 ];
 
-/// (label menu, rasio w/h). 0.0 = bebas, negatif = rasio asli gambar.
+/// (menu label, w/h ratio). 0.0 = free, negative = the image's own ratio.
 pub const RATIOS: &[(&str, f64)] = &[
-    ("Bebas", 0.0),
-    ("Asli", -1.0),
+    ("Free", 0.0),
+    ("Original", -1.0),
     ("1:1", 1.0),
     ("4:3", 4.0 / 3.0),
     ("3:4", 3.0 / 4.0),
@@ -26,7 +26,7 @@ pub fn is_image_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Persegi dalam koordinat piksel gambar.
+/// Rectangle in image pixel coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PxRect {
     pub x: u32,
@@ -35,7 +35,7 @@ pub struct PxRect {
     pub h: u32,
 }
 
-/// Rasio w/h untuk pilihan `index` di [`RATIOS`]; `None` = bebas.
+/// w/h ratio for choice `index` in [`RATIOS`]; `None` = free.
 pub fn ratio_value(index: usize, size: (u32, u32)) -> Option<f64> {
     let r = RATIOS[index].1;
     if r == 0.0 {
@@ -47,7 +47,7 @@ pub fn ratio_value(index: usize, size: (u32, u32)) -> Option<f64> {
     }
 }
 
-/// Seleksi terbesar di tengah gambar dengan rasio tertentu.
+/// Largest centered selection with the given ratio.
 pub fn centered_crop(size: (u32, u32), ratio: f64) -> PxRect {
     let (iw, ih) = size;
     let (mut w, mut h) = (iw as f64, iw as f64 / ratio);
@@ -59,7 +59,7 @@ pub fn centered_crop(size: (u32, u32), ratio: f64) -> PxRect {
     PxRect { x: (iw - w) / 2, y: (ih - h) / 2, w, h }
 }
 
-/// Persegi seleksi dari titik jangkar ke kursor, dijepit di dalam gambar.
+/// Selection from the anchor point to the cursor, clamped to the image.
 pub fn selection_rect(
     anchor: (f64, f64),
     cur: (f64, f64),
@@ -133,14 +133,14 @@ pub struct ImageDoc {
 
 impl ImageDoc {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let err = |e: &dyn std::fmt::Display| format!("Gagal membuka gambar: {}", e);
+        let err = |e: &dyn std::fmt::Display| format!("Couldn't open the image: {}", e);
         let mut decoder = ImageReader::open(path)
             .map_err(|e| err(&e))?
             .with_guessed_format()
             .map_err(|e| err(&e))?
             .into_decoder()
             .map_err(|e| err(&e))?;
-        // Foto HP menyimpan arah kamera di EXIF
+        // Phone photos store the camera orientation in EXIF
         let orientation = decoder.orientation().ok();
         let mut img = DynamicImage::from_decoder(decoder).map_err(|e| err(&e))?;
         if let Some(o) = orientation {
@@ -178,7 +178,7 @@ impl ImageDoc {
         self.ops.push(op);
     }
 
-    /// Hanya daftar operasi yang disimpan; gambar dihitung ulang dari aslinya (hemat memori).
+    /// Only the list of operations is kept; the image is recomputed from the original (saves memory).
     pub fn undo(&mut self) -> bool {
         if self.ops.pop().is_none() {
             return false;
@@ -190,13 +190,13 @@ impl ImageDoc {
         true
     }
 
-    /// Nama file yang disarankan: `<nama>_edit.<format asal>`.
+    /// Suggested file name: `<name>_edit.<original format>`.
     pub fn suggested_name(&self) -> (String, &'static str) {
         let stem = self
             .path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "gambar".into());
+            .unwrap_or_else(|| "image".into());
         let src = self.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let ext = match src.as_str() {
             "jpg" | "jpeg" | "jfif" => "jpg",
@@ -209,8 +209,8 @@ impl ImageDoc {
 
     pub fn save(&mut self, out: &Path) -> Result<(), String> {
         let format = ImageFormat::from_path(out)
-            .map_err(|_| "Format tidak didukung (pakai .png/.jpg/.webp/.bmp)".to_string())?;
-        // Tulis ke file sementara dulu agar file lama tidak rusak bila gagal
+            .map_err(|_| "Unsupported format (use .png/.jpg/.webp/.bmp)".to_string())?;
+        // Write to a temporary file first so a failure can't damage the existing file
         let mut tmp = out.as_os_str().to_owned();
         tmp.push(".hitam-tmp");
         let tmp = PathBuf::from(tmp);
@@ -231,7 +231,7 @@ impl ImageDoc {
     }
 }
 
-/// JPEG tidak punya transparansi: area transparan ditempel di atas putih.
+/// JPEG has no transparency: transparent areas are composited onto white.
 fn write_jpeg(img: &RgbaImage, path: &Path) -> Result<(), String> {
     let rgb = image::RgbImage::from_fn(img.width(), img.height(), |x, y| {
         let [r, g, b, a] = img.get_pixel(x, y).0;

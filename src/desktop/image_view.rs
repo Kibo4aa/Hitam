@@ -1,4 +1,4 @@
-//! Mode gambar untuk tampilan egui: zoom/geser, crop interaktif, dan toolbar edit.
+//! Image mode for the egui front-end: zoom/pan, interactive crop and an editing toolbar.
 
 use super::*;
 use crate::image_doc::{ImageDoc, Op, PxRect, RATIOS, centered_crop, ratio_value, selection_rect};
@@ -23,7 +23,7 @@ pub(super) enum ImgBtn {
     Save,
 }
 
-/// Aksi yang ditunda sampai pengguna memutuskan nasib perubahan gambar.
+/// Action postponed until the user decides what to do with unsaved image changes.
 pub(super) enum Pending {
     Media(PathBuf, bool),
     Item(usize),
@@ -36,12 +36,12 @@ pub(super) enum Pending {
 enum Drag {
     None,
     Pan,
-    /// Seleksi ditarik dari titik jangkar (piksel gambar)
+    /// Selection dragged from the anchor point (image pixels)
     Select { anchor: Vec2 },
     Move { grab: Vec2 },
 }
 
-/// Pemetaan antara piksel gambar dan titik layar.
+/// Mapping between image pixels and screen points.
 #[derive(Clone, Copy)]
 struct Mapping {
     origin: Pos2,
@@ -68,16 +68,16 @@ impl Mapping {
 
 pub(super) struct ImageView {
     pub doc: ImageDoc,
-    /// Piksel layar per piksel gambar; None = pas ke jendela
+    /// Screen pixels per image pixel; None = fit to the window
     zoom: Option<f32>,
-    /// Titik gambar yang berada di tengah kanvas
+    /// Image point at the center of the canvas
     center: Vec2,
     crop_mode: bool,
     crop: Option<PxRect>,
     ratio: usize,
     drag: Drag,
     texture: Option<TextureHandle>,
-    /// Zoom yang sedang tampil, untuk baris info
+    /// The zoom currently shown, for the info line
     shown_percent: f32,
 }
 
@@ -98,7 +98,7 @@ impl ImageView {
         v
     }
 
-    /// Dipanggil setiap piksel berubah.
+    /// Called whenever pixels change.
     fn refresh(&mut self) {
         self.recenter();
         self.crop = None;
@@ -115,7 +115,7 @@ impl ImageView {
         self.zoom = None;
     }
 
-    /// Skala "pas jendela" dalam titik layar per piksel gambar; tidak memperbesar di atas 100%.
+    /// "Fit window" scale in screen points per image pixel; never enlarges past 100%.
     fn fit_scale(&self, canvas: Rect, ppp: f32) -> f32 {
         let s = self.size_vec();
         ((canvas.width() - 16.0).max(1.0) / s.x)
@@ -133,7 +133,7 @@ impl ImageView {
         }
     }
 
-    /// Zoom dengan titik di bawah kursor tetap diam.
+    /// Zoom while the point under the cursor stays put.
     fn zoom_at(&mut self, canvas: Rect, ppp: f32, pointer: Pos2, factor: f32) {
         let map = self.mapping(canvas, ppp);
         let before = map.to_image(pointer);
@@ -147,7 +147,7 @@ impl ImageView {
         ratio_value(self.ratio, self.doc.size()).map(|r| centered_crop(self.doc.size(), r))
     }
 
-    /// Sudut = ubah ukuran, bagian dalam = geser, di luar = seleksi baru.
+    /// Corner = resize, inside = move, outside = new selection.
     fn begin_drag(&mut self, map: Mapping, start: Pos2) -> Drag {
         if !self.crop_mode {
             return Drag::Pan;
@@ -220,7 +220,7 @@ impl ImageView {
         let max = ctx.input(|i| i.max_texture_side).max(1024) as u32;
         let full = self.doc.pixels();
         let longest = full.width().max(full.height());
-        // Gambar raksasa diperkecil hanya untuk tampilan; yang disimpan tetap ukuran asli
+        // Huge images are downscaled for display only; saving keeps the full size
         let shrunk = (longest > max).then(|| {
             let f = max as f64 / longest as f64;
             image::imageops::resize(
@@ -232,7 +232,7 @@ impl ImageView {
         });
         let img = shrunk.as_ref().unwrap_or(full);
         let w = img.width() as usize;
-        // Area transparan diberi kotak-kotak
+        // Checkerboard behind transparent areas
         let pixels: Vec<Color32> = img
             .as_raw()
             .chunks_exact(4)
@@ -251,7 +251,7 @@ impl ImageView {
             "hitam_image",
             ColorImage::new([w, img.height() as usize], pixels),
             TextureOptions {
-                // Halus saat diperkecil, tajam per piksel saat diperbesar
+                // Smooth when shrunk, crisp pixels when enlarged
                 magnification: TextureFilter::Nearest,
                 minification: TextureFilter::Linear,
                 mipmap_mode: Some(TextureFilter::Linear),
@@ -287,7 +287,7 @@ impl HitamApp {
         self.image.as_ref().is_some_and(|v| v.crop_mode)
     }
 
-    /// true = gambar punya perubahan belum disimpan; aksi ditahan sampai pengguna menjawab.
+    /// true = the image has unsaved changes; the action waits for the user's answer.
     pub(super) fn hold_for_unsaved(&mut self, action: impl FnOnce() -> Pending) -> bool {
         if !self.image_is_dirty() {
             return false;
@@ -303,13 +303,13 @@ impl HitamApp {
         let mut answer = None;
         egui::Modal::new(Id::unique("cs6_discard")).show(ctx, |ui| {
             ui.set_max_width(320.0);
-            ui.label(RichText::new("Perubahan gambar belum disimpan. Buang perubahan?").color(CS6_TEXT_BRIGHT));
+            ui.label(RichText::new("The image has unsaved changes. Discard them?").color(CS6_TEXT_BRIGHT));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if cs6_btn(ui, "Buang", false, AE_RED).clicked() {
+                if cs6_btn(ui, "Discard", false, AE_RED).clicked() {
                     answer = Some(true);
                 }
-                if cs6_btn(ui, "Batal", true, AE_BLUE).clicked() {
+                if cs6_btn(ui, "Cancel", true, AE_BLUE).clicked() {
                     answer = Some(false);
                 }
             });
@@ -343,7 +343,7 @@ impl HitamApp {
         };
         let src = v.doc.path.clone();
         let (name, ext) = v.doc.suggested_name();
-        // Filter pertama = format asal
+        // First filter = the original format
         let mut filters = [
             ("PNG", "png"),
             ("JPEG", "jpg"),
@@ -352,7 +352,7 @@ impl HitamApp {
         ];
         filters.sort_by_key(|f| f.1 != ext);
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Simpan Gambar")
+            .set_title("Save Image")
             .set_file_name(name);
         for (label, e) in filters {
             dialog = dialog.add_filter(label, &[e]);
@@ -371,9 +371,9 @@ impl HitamApp {
                 if !self.playlist.contains(&out) && out.parent() == src.parent() {
                     self.playlist.push(out);
                 }
-                self.show_toast("Gambar disimpan");
+                self.show_toast("Image saved");
             }
-            Err(e) => self.show_toast(format!("Gagal simpan: {}", e)),
+            Err(e) => self.show_toast(format!("Save failed: {}", e)),
         }
     }
 
@@ -405,7 +405,7 @@ impl HitamApp {
             }
             ImgBtn::Apply => match self.image.as_ref().and_then(|v| v.crop) {
                 Some(r) => self.image_op(Op::Crop(r)),
-                None => self.show_toast("Tarik dulu area yang mau dipotong"),
+                None => self.show_toast("Drag to select the area to crop first"),
             },
             ImgBtn::Crop | ImgBtn::Cancel => {
                 if let Some(v) = self.image.as_mut() {
@@ -475,7 +475,7 @@ impl HitamApp {
             let (scroll, pinch, pointer) = ctx.input(|i| {
                 (i.smooth_scroll_delta.y, i.zoom_delta(), i.pointer.hover_pos())
             });
-            // Cubit di trackpad / Ctrl+scroll, atau roda mouse biasa
+            // Trackpad pinch / Ctrl+scroll, or a plain mouse wheel
             let factor = if pinch != 1.0 { pinch } else { (scroll / 200.0).exp() };
             if let Some(p) = pointer {
                 if factor != 1.0 {
@@ -497,7 +497,7 @@ impl HitamApp {
                 match v.drag {
                     Drag::None => {}
                     Drag::Pan => {
-                        // Hanya bisa digeser bila gambar lebih besar dari kanvas
+                        // Panning only works when the image is larger than the canvas
                         let d = response.drag_delta() / map.scale;
                         if size.x * map.scale > canvas.width() {
                             v.center.x = (v.center.x - d.x).clamp(0.0, size.x);
@@ -526,7 +526,7 @@ impl HitamApp {
                     }
                 }
             } else if response.clicked() && v.crop_mode {
-                // Klik di luar seleksi menghapusnya
+                // Clicking outside the selection clears it
                 if v.crop.is_some_and(|c| !map.rect(c).expand(10.0).contains(pos)) {
                     v.crop = None;
                 }
@@ -588,7 +588,7 @@ impl HitamApp {
                     .hline(r.x_range(), r.top(), Stroke::new(1.0, CS6_GUTTER));
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
-                    // Tengahkan baris memakai lebar dari frame sebelumnya
+                    // Center the row using last frame's width
                     let id = ui.scope_id().with("row_width");
                     let last: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
                     ui.add_space(((ui.available_width() - last) / 2.0).max(0.0));
@@ -600,7 +600,7 @@ impl HitamApp {
                         }
                     };
                     if crop_mode {
-                        ui.menu_button(format!("Rasio: {}", RATIOS[ratio].0), |ui| {
+                        ui.menu_button(format!("Ratio: {}", RATIOS[ratio].0), |ui| {
                             for (i, (label, _)) in RATIOS.iter().enumerate() {
                                 if ui.radio(i == ratio, *label).clicked() {
                                     new_ratio = Some(i);
@@ -608,8 +608,8 @@ impl HitamApp {
                                 }
                             }
                         });
-                        button(ui, ImgBtn::Apply, "Potong", true);
-                        button(ui, ImgBtn::Cancel, "Batal", false);
+                        button(ui, ImgBtn::Apply, "Apply", true);
+                        button(ui, ImgBtn::Cancel, "Cancel", false);
                     } else {
                         button(ui, ImgBtn::Prev, "<", false);
                         button(ui, ImgBtn::Next, ">", false);
@@ -625,7 +625,7 @@ impl HitamApp {
                         ui.add_enabled_ui(can_undo, |ui| button(ui, ImgBtn::Undo, "Undo", false));
                         button(ui, ImgBtn::Fit, "Fit", false);
                         button(ui, ImgBtn::Actual, "100%", false);
-                        button(ui, ImgBtn::Save, "Simpan", false);
+                        button(ui, ImgBtn::Save, "Save", false);
                     }
 
                     let width = ui.cursor().left() - start;
@@ -668,26 +668,26 @@ impl HitamApp {
             s.push_str(&format!("  |  crop {}x{}", c.w, c.h));
         }
         if v.doc.is_dirty() {
-            s.push_str("  |  belum disimpan");
+            s.push_str("  |  unsaved");
         }
         Some(s)
     }
 
-    /// Isi tab Info saat gambar terbuka.
+    /// Info tab contents while an image is open.
     pub(super) fn image_info_rows(&self) -> Option<Vec<(&'static str, String)>> {
         let v = self.image.as_ref()?;
         let (w, h) = v.doc.size();
         let file = v.doc.path.file_name().unwrap_or_default().to_string_lossy();
         Some(vec![
             ("File", truncate_text(&file, 24)),
-            ("Resolusi", format!("{} x {}", w, h)),
-            ("Ukuran", format_bytes(v.doc.file_size)),
-            ("Versi", format!("v{}", CURRENT_VERSION)),
+            ("Resolution", format!("{} x {}", w, h)),
+            ("Size", format_bytes(v.doc.file_size)),
+            ("Version", format!("v{}", CURRENT_VERSION)),
         ])
     }
 }
 
-/// Area di luar seleksi digelapkan, dengan garis sepertiga dan pegangan sudut.
+/// Dims outside the selection and draws thirds lines and corner handles.
 fn paint_crop_overlay(painter: &egui::Painter, canvas: Rect, r: Rect) {
     let shade = Color32::from_black_alpha(150);
     let inner = r.intersect(canvas);
@@ -743,7 +743,7 @@ mod tests {
             let canvas = ui.max_rect();
             app.draw_image(ui, &ctx, canvas);
         });
-        // Tes tanpa GPU: unggahan tekstur memang dibuang
+        // Headless test without a GPU: texture uploads are deliberately dropped
         output.textures_delta.clear();
     }
 
@@ -775,7 +775,7 @@ mod tests {
         app.image_action(ImgBtn::Crop);
         frame(&ctx, &mut app, Vec::new());
 
-        // Kanvas 800x600, gambar 400x200 pada 100%: pojok kiri atasnya di (200, 200)
+        // 800x600 canvas, 400x200 image at 100%: its top-left corner is at (200, 200)
         let crop = |app: &HitamApp| app.image.as_ref().unwrap().crop;
         drag(&ctx, &mut app, (250.0, 220.0), (450.0, 320.0));
         assert_eq!(crop(&app), Some(PxRect { x: 50, y: 20, w: 200, h: 100 }));
@@ -787,8 +787,8 @@ mod tests {
         app.image_action(ImgBtn::Apply);
         assert_eq!(app.image.as_ref().unwrap().doc.size(), (220, 120));
 
-        // Membuka file lain ditahan selama crop belum disimpan
-        app.open_media_file(PathBuf::from("lain.mp4"), true);
+        // Opening another file is held while the crop is unsaved
+        app.open_media_file(PathBuf::from("other.mp4"), true);
         assert!(app.pending_discard.is_some() && app.image.is_some());
 
         app.image_action(ImgBtn::Undo);

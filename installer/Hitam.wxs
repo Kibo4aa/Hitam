@@ -18,7 +18,7 @@
 
     <MajorUpgrade
       AllowSameVersionUpgrades="yes"
-      DowngradeErrorMessage="Versi Hitam yang lebih baru sudah terpasang di PC ini." />
+      DowngradeErrorMessage="A newer version of Hitam is already installed on this PC." />
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
@@ -63,7 +63,7 @@
           <RegistryValue Type="string" Value="[INSTALLFOLDER]hitam.exe,0" />
         </RegistryKey>
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Hitam.Media\shell\open">
-          <RegistryValue Type="string" Value="Buka dengan Hitam" />
+          <RegistryValue Type="string" Value="Open with Hitam" />
         </RegistryKey>
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\Hitam.Media\shell\open\command">
           <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]hitam.exe&quot; &quot;%1&quot;" />

@@ -2,7 +2,7 @@
 Type=Application
 Name=Hitam
 GenericName=Media Player
-Comment=Pemutar video, penampil gambar, dan trim lossless
+Comment=Video player, image viewer and lossless trimmer
 Exec=hitam %f
 Icon=hitam
 Terminal=false

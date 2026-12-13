@@ -6,20 +6,20 @@ mod player;
 mod trimmer;
 mod updater;
 
-// Windows: tampilan native Win32 yang super ringan
+// Windows: the lightweight native Win32 front-end
 #[cfg(all(windows, not(feature = "egui-ui")))]
 mod gdi;
 #[cfg(all(windows, not(feature = "egui-ui")))]
 mod ui;
 
-// Mac & Linux (dan Windows dengan `--features egui-ui`, untuk pengujian)
+// macOS & Linux (and Windows with `--features egui-ui`, for testing)
 #[cfg(any(not(windows), feature = "egui-ui"))]
 mod desktop;
 
 use std::path::PathBuf;
 
 fn main() {
-    // Dipakai skrip paket (dan untuk melacak masalah): libmpv mana yang dimuat?
+    // Used by the packaging scripts (and for troubleshooting): which libmpv gets loaded?
     if std::env::args_os().nth(1).is_some_and(|a| a == "--check-libmpv") {
         match mpv_ffi::MpvApi::load() {
             Ok(api) => {
@@ -35,7 +35,7 @@ fn main() {
 
     let initial_file = std::env::args_os()
         .nth(1)
-        // macOS lama menambahkan argumen "-psn_..." saat dibuka dari Finder
+        // Older macOS adds a "-psn_..." argument when opened from Finder
         .filter(|a| !a.to_string_lossy().starts_with("-psn_"))
         .map(PathBuf::from);
 

@@ -25,15 +25,15 @@ pub enum TrimMode {
 impl TrimMode {
     pub fn label(&self) -> &'static str {
         match self {
-            TrimMode::LosslessCopy => "Lossless Copy (100% Bitrate & Resolusi Asli • Instan)",
-            TrimMode::FrameAccurateMatchBitrate => "Presisi Frame (Bitrate & Resolusi Disamakan)",
+            TrimMode::LosslessCopy => "Lossless Copy (Original Bitrate & Resolution • Instant)",
+            TrimMode::FrameAccurateMatchBitrate => "Frame Accurate (Matches Bitrate & Resolution)",
         }
     }
 
     pub fn short_label(&self) -> &'static str {
         match self {
             TrimMode::LosslessCopy => "Lossless (-c copy)",
-            TrimMode::FrameAccurateMatchBitrate => "Presisi Frame",
+            TrimMode::FrameAccurateMatchBitrate => "Frame Accurate",
         }
     }
 }
@@ -134,11 +134,11 @@ impl TrimController {
             if let Ok(mut s) = self.status.lock() {
                 *s = TrimStatus::Failed {
                     error: if cfg!(windows) {
-                        "ffmpeg.exe tidak ditemukan. Install FFmpeg atau letakkan ffmpeg.exe di samping hitam.exe."
+                        "ffmpeg.exe not found. Install FFmpeg or put ffmpeg.exe next to hitam.exe."
                     } else if cfg!(target_os = "macos") {
-                        "FFmpeg tidak ditemukan. Pasang dengan: brew install ffmpeg"
+                        "FFmpeg not found. Install it with: brew install ffmpeg"
                     } else {
-                        "FFmpeg tidak ditemukan. Pasang dengan: sudo apt install ffmpeg"
+                        "FFmpeg not found. Install it with: sudo apt install ffmpeg"
                     }
                     .to_string(),
                 };
@@ -149,7 +149,7 @@ impl TrimController {
         if req.end_secs <= req.start_secs + 0.05 {
             if let Ok(mut s) = self.status.lock() {
                 *s = TrimStatus::Failed {
-                    error: "Rentang trim terlalu pendek (End harus lebih besar dari Start)."
+                    error: "The trim range is too short (End must be after Start)."
                         .to_string(),
                 };
             }
@@ -198,7 +198,7 @@ impl TrimController {
                 Err(e) => {
                     if let Ok(mut s) = status_arc.lock() {
                         *s = TrimStatus::Failed {
-                            error: format!("Gagal menjalankan ffmpeg: {}", e),
+                            error: format!("Failed to run ffmpeg: {}", e),
                         };
                     }
                     wakeup.notify();
@@ -302,7 +302,7 @@ impl TrimController {
                         .lines()
                         .rev()
                         .find(|l| !l.trim().is_empty())
-                        .unwrap_or("FFmpeg berhenti dengan error.")
+                        .unwrap_or("FFmpeg stopped with an error.")
                         .to_string();
                     if let Ok(mut s) = status_arc.lock() {
                         *s = TrimStatus::Failed {
@@ -313,7 +313,7 @@ impl TrimController {
                 Err(e) => {
                     if let Ok(mut s) = status_arc.lock() {
                         *s = TrimStatus::Failed {
-                            error: format!("Gagal menunggu proses FFmpeg: {}", e),
+                            error: format!("Failed to wait for FFmpeg: {}", e),
                         };
                     }
                 }
@@ -650,7 +650,7 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
         candidates.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin\ffmpeg.exe"));
     }
 
-    // Aplikasi GUI di Mac tidak mewarisi PATH terminal, jadi lokasi Homebrew dicek langsung
+    // GUI apps on macOS don't inherit the terminal's PATH, so check Homebrew's locations directly
     #[cfg(target_os = "macos")]
     {
         candidates.push(PathBuf::from("/opt/homebrew/bin/ffmpeg"));
@@ -743,8 +743,8 @@ mod tests {
 
     #[test]
     fn end_to_end_lossless_trim_preserves_resolution_codec_and_bitrate() {
-        let ffmpeg = find_ffmpeg().expect("ffmpeg.exe harus ditemukan untuk pengujian trim");
-        let ffprobe = find_ffprobe(Some(&ffmpeg)).expect("ffprobe.exe harus ditemukan");
+        let ffmpeg = find_ffmpeg().expect("ffmpeg.exe is required for the trim test");
+        let ffprobe = find_ffprobe(Some(&ffmpeg)).expect("ffprobe.exe is required");
 
         let tmp_dir = std::env::temp_dir().join("hitam_trim_test");
         let _ = std::fs::create_dir_all(&tmp_dir);
@@ -780,14 +780,14 @@ mod tests {
             "yuv420p",
         ])
         .arg(&src_path);
-        let gen_out = gen_cmd.output().expect("gagal membuat video uji");
+        let gen_out = gen_cmd.output().expect("failed to create the test video");
         assert!(
             gen_out.status.success(),
-            "ffmpeg generate gagal: {}",
+            "ffmpeg generate failed: {}",
             String::from_utf8_lossy(&gen_out.stderr)
         );
 
-        let src_probe = probe_file(&ffprobe, &src_path).expect("ffprobe source gagal");
+        let src_probe = probe_file(&ffprobe, &src_path).expect("ffprobe on the source failed");
         assert_eq!(src_probe.width, 1280);
         assert_eq!(src_probe.height, 720);
         assert_eq!(src_probe.video_codec, "h264");
@@ -807,14 +807,14 @@ mod tests {
         let trim_out = Command::new(&ffmpeg)
             .args(&args)
             .output()
-            .expect("gagal menjalankan ffmpeg trim");
+            .expect("failed to run the ffmpeg trim");
         assert!(
             trim_out.status.success(),
-            "ffmpeg trim gagal: {}",
+            "ffmpeg trim failed: {}",
             String::from_utf8_lossy(&trim_out.stderr)
         );
 
-        let out_probe = probe_file(&ffprobe, &out_path).expect("ffprobe output gagal");
+        let out_probe = probe_file(&ffprobe, &out_path).expect("ffprobe on the output failed");
         println!(
             "Source: {}x{} {} {} bps ({:.2}s) -> Trimmed: {}x{} {} {} bps ({:.2}s)",
             src_probe.width,
@@ -838,7 +838,7 @@ mod tests {
         // Trimmed duration ~3s (allowing keyframe boundary tolerance)
         assert!(
             (2.5..=4.2).contains(&out_probe.duration_secs),
-            "durasi hasil tidak sesuai: {}",
+            "unexpected output duration: {}",
             out_probe.duration_secs
         );
 
@@ -846,7 +846,7 @@ mod tests {
         let ratio = out_probe.video_bitrate_bps as f64 / src_probe.video_bitrate_bps.max(1) as f64;
         assert!(
             (0.75..=1.35).contains(&ratio),
-            "rasio bitrate melenceng jauh: {:.2} ({} vs {})",
+            "bitrate ratio is far off: {:.2} ({} vs {})",
             ratio,
             out_probe.video_bitrate_bps,
             src_probe.video_bitrate_bps

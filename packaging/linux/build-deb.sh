@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Membangun paket .deb (Ubuntu, Debian, Linux Mint, dan turunannya).
+# Builds the .deb package (Ubuntu, Debian, Linux Mint and derivatives).
 #
-# Prasyarat build: Rust, pkg-config, libssl-dev.
-# libmpv tidak ikut dipaket: diambil dari distro lewat dependensi.
+# Build requirements: Rust, pkg-config, libssl-dev.
+# libmpv isn't bundled: it comes from the distro as a dependency.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -29,11 +29,11 @@ Section: video
 Priority: optional
 Depends: libc6, libssl3 | libssl1.1, libmpv2 | libmpv1, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libx11-6, libxcursor1, libxi6, libxrandr2
 Recommends: ffmpeg, xdg-desktop-portal
-Description: Pemutar video dan penampil gambar ringan
- Memutar video dan audio lewat libmpv, membuka serta mengedit gambar
- (crop, putar, balik), dan memotong video tanpa encode ulang dengan FFmpeg.
+Description: Lightweight video player and image viewer
+ Plays video and audio through libmpv, views and edits images
+ (crop, rotate, flip), and trims video losslessly with FFmpeg.
 CONTROL
 
 DEB="dist/hitam_${VERSION}_${ARCH}.deb"
 dpkg-deb --build --root-owner-group "$ROOT" "$DEB"
-echo "Selesai: $DEB"
+echo "Done: $DEB"

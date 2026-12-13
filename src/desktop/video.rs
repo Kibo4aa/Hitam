@@ -1,4 +1,4 @@
-//! Frame libmpv digambar ke FBO OpenGL, lalu disalin ke jendela egui.
+//! libmpv renders into an OpenGL FBO, which is then copied into the egui window.
 
 use crate::mpv_ffi::*;
 use crate::player::MpvPlayer;
@@ -13,7 +13,7 @@ pub type GlGetProcFn = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
 
 struct GlProcResolver {
     getter: GlGetProcFn,
-    // WGL tidak memberi fungsi OpenGL 1.1; ambil langsung dari opengl32.dll
+    // WGL doesn't return OpenGL 1.1 functions; take them straight from opengl32.dll
     #[cfg(windows)]
     opengl32: Option<libloading::Library>,
 }
@@ -25,7 +25,7 @@ unsafe extern "C" fn get_proc_address(ctx: *mut c_void, name: *const c_char) -> 
     let resolver = unsafe { &*(ctx as *const GlProcResolver) };
     let c_name = unsafe { CStr::from_ptr(name) };
     let ptr = (resolver.getter)(c_name);
-    // WGL bisa mengembalikan 1, 2, 3, atau -1 untuk fungsi yang tidak ada
+    // WGL may return 1, 2, 3 or -1 for missing functions
     let addr = ptr as usize;
     if addr > 3 && addr != usize::MAX {
         return ptr as *mut c_void;
@@ -65,7 +65,7 @@ pub struct VideoRenderer {
     _resolver: Box<GlProcResolver>,
 }
 
-// Hanya diakses lewat Mutex di thread UI/OpenGL.
+// Only accessed through a Mutex on the UI/OpenGL thread.
 unsafe impl Send for VideoRenderer {}
 
 unsafe fn allocate(gl: &glow::Context, tex: glow::Texture, w: i32, h: i32) {
@@ -144,7 +144,7 @@ impl VideoRenderer {
             (api.mpv_render_context_create)(&mut render_ctx, player.raw_handle(), params.as_mut_ptr())
         };
         api.check(res)
-            .map_err(|e| format!("Gagal membuat render context OpenGL libmpv: {}", e))?;
+            .map_err(|e| format!("Failed to create libmpv's OpenGL render context: {}", e))?;
 
         let notify = Arc::new(UpdateNotify {
             needs_update: AtomicBool::new(true),
@@ -192,7 +192,7 @@ impl VideoRenderer {
         }
 
         if redraw {
-            // Kembalikan state GL ke default yang diharapkan libmpv
+            // Restore the GL state libmpv expects
             unsafe {
                 gl.disable(glow::SCISSOR_TEST);
                 gl.disable(glow::BLEND);
@@ -236,7 +236,7 @@ impl VideoRenderer {
             self.rendered = true;
         }
 
-        // Salin FBO video ke area tujuan di framebuffer egui
+        // Copy the video FBO into the target area of egui's framebuffer
         let clip = info.clip_rect_in_pixels();
         unsafe {
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.fbo));
@@ -259,7 +259,7 @@ impl VideoRenderer {
         }
     }
 
-    /// Wajib dipanggil sebelum `MpvPlayer::shutdown`.
+    /// Must be called before `MpvPlayer::shutdown`.
     pub fn destroy(&mut self, gl: Option<&glow::Context>) {
         if self.render_ctx.is_null() {
             return;
