@@ -1,6 +1,6 @@
 [package]
 name = "hitam_thumb"
-version = "0.3.6"
+version = "0.3.7"
 edition = "2024"
 license = "MIT"
 description = "Windows Explorer IThumbnailProvider shell extension for Hitam powered by libmpv"
