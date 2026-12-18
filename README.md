@@ -26,8 +26,8 @@ An **open-source** video player and image viewer built with **Rust + `libmpv`**,
 ## Install on Windows
 1. Open the **[Releases](https://github.com/Kibo4aa/Hitam/releases/latest)** page.
 2. Download **`Hitam-<version>-x64.msi`** and double-click it.
-3. The installer adds `hitam.exe` + `libmpv-2.dll`, creates Start menu and desktop shortcuts, and registers **Hitam** under **Windows Settings → Apps → Default apps** and in the *Open with* menu.
-4. To make Hitam your default player, choose **`Video` → `Set as Default Player...`** in the app (it opens Hitam's page in Windows Default Apps).
+3. The installer adds `hitam.exe`, `libmpv-2.dll`, and the built-in Windows Explorer video thumbnail provider (`hitam_thumb.dll`), creates Start menu and desktop shortcuts, and registers **Hitam** under **Windows Settings → Apps → Default apps** and in the *Open with* menu.
+4. To make Hitam your default player, choose **`Video` → `Set as Default Player...`** in the app (it opens Hitam's page in Windows Default Apps). You can also toggle Windows Explorer thumbnails anytime under **`Video` → `Explorer Video Thumbnails`**.
 
 ## Install on macOS (Apple Silicon)
 1. Download **`Hitam-<version>-macos-arm64.dmg`** from [Releases](https://github.com/Kibo4aa/Hitam/releases/latest), open it and drag **Hitam** to **Applications**. `libmpv` is included.
@@ -50,6 +50,7 @@ sudo apt install ./hitam_<version>_amd64.deb
 ## Features
 - **Image viewer and editor**: PNG, JPG, BMP, WebP, TIFF and ICO (GIFs play as animations). Zoom and pan, **crop** with aspect ratios, rotate, flip, grayscale, 50% resize, undo, then save as PNG/JPG/WebP/BMP. The original file doesn't change unless you overwrite it when saving.
 - **Plays almost anything (`libmpv`)**: MP4, MKV, AVI, MOV, WebM, FLV, WMV, TS/M2TS, HEVC/H.265, AV1, VP9, FLAC, Opus, `.srt`/`.ass` subtitles (including styled anime subs), 4K/HDR and stream URLs.
+- **Windows Explorer video thumbnails**: bundles a native Rust `IThumbnailProvider` (`hitam_thumb.dll`) powered by `libmpv`, so `.mov` (including ProRes/QTRLE), `.mkv` (including 10-bit/OBS), `.webm`, `.flv`, `.avi`, `.ts`, `.m2ts`, and more show video thumbnails right inside File Explorer.
 - **Hardware decoding (`d3d11va` zero-copy)**: Direct3D 11 direct flip keeps CPU very low (~0.4%) and memory small, without stutter.
 - **Lossless trim (`-c copy`)**:
   - Interactive timeline with draggable **In (`B`)** and **Out (`N`)** handles and live frame preview.

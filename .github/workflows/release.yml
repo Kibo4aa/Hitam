@@ -28,7 +28,9 @@ jobs:
 
       - name: Run unit tests
         shell: pwsh
-        run: cargo test --bins -- --skip end_to_end_lossless_trim
+        run: |
+          cargo test --bins -- --skip end_to_end_lossless_trim
+          cargo test --manifest-path thumb-provider/Cargo.toml --target-dir target
 
       - name: Build Hitam release binary & MSI installer
         shell: pwsh

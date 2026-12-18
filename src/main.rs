@@ -34,6 +34,13 @@ fn main() {
         }
     }
 
+    // Called by the Windows MSI after install/upgrade to refresh Explorer icons & thumbnails
+    #[cfg(all(windows, not(feature = "egui-ui")))]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--refresh-shell") {
+        ui::notify_shell_assoc_changed();
+        std::process::exit(0);
+    }
+
     let initial_file = std::env::args_os()
         .nth(1)
         // Older macOS adds a "-psn_..." argument when opened from Finder

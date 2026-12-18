@@ -22,7 +22,7 @@ if (-not (Test-Path $mpvDll)) {
     & (Join-Path $PSScriptRoot "fetch-libmpv.ps1")
 }
 
-# 2. Build release binary
+# 2. Build release binary & Windows Explorer thumbnail provider DLL
 if (-not $SkipCargoBuild) {
     if (Test-Path "$env:USERPROFILE\.cargo\bin") {
         $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
@@ -30,12 +30,20 @@ if (-not $SkipCargoBuild) {
     Write-Host "Running cargo build --release..."
     cargo build --release
     if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+
+    Write-Host "Building hitam_thumb.dll (Windows Explorer video thumbnail provider)..."
+    cargo build --release --manifest-path (Join-Path $repoRoot "thumb-provider\Cargo.toml") --target-dir (Join-Path $repoRoot "target")
+    if ($LASTEXITCODE -ne 0) { throw "cargo build hitam_thumb failed" }
 }
 
 $binDir = Join-Path $repoRoot "target\release"
 $exePath = Join-Path $binDir "hitam.exe"
+$thumbDllPath = Join-Path $binDir "hitam_thumb.dll"
 if (-not (Test-Path $exePath)) {
     throw "hitam.exe not found at $exePath"
+}
+if (-not (Test-Path $thumbDllPath)) {
+    throw "hitam_thumb.dll not found at $thumbDllPath"
 }
 Copy-Item $mpvDll (Join-Path $binDir "libmpv-2.dll") -Force
 

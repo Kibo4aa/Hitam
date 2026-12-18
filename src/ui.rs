@@ -18,7 +18,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey, RegCreateKeyW,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    RegDeleteTreeW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -48,6 +48,12 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "3gp", "gif", "ogv", "vob", "asf", "rmvb", "divx", "f4v", "mp3", "flac", "wav", "ogg", "opus", "aac",
     "m4a", "wma", "alac", "aiff",
 ];
+const VIDEO_THUMB_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "m4v", "ts", "m2ts", "mts", "mpg", "mpeg",
+    "3gp", "ogv", "vob", "asf", "rmvb", "divx", "f4v",
+];
+const THUMB_PROVIDER_CLSID: &str = "{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}";
+const THUMB_HANDLER_IID: &str = "{e357fccd-a995-4576-b01f-234630154e96}";
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx", "sup", "lrc"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2483,6 +2489,8 @@ impl App {
         let loaded = self.state().is_loaded;
         let rot_lbl = format!("Rotate 90° ({}°)\tR", self.state().video_rotate);
         let hw_on = self.state().hwdec_enabled;
+        let thumbs_on = is_explorer_video_thumbnails_enabled();
+        let has_thumb_dll = find_thumb_provider_dll().is_some();
         let cmd = self.show_popup_menu(
             HitId::MenuVideo,
             &[
@@ -2493,6 +2501,7 @@ impl App {
                 (3, "Auto-Hide Panels During Playback", true, self.autohide_in_window),
                 (4, "Always on Top\tCtrl+T", true, self.always_on_top),
                 (0, "", true, false),
+                (7, "Explorer Video Thumbnails (MOV, MKV...)", has_thumb_dll || thumbs_on, thumbs_on),
                 (5, "Set as Default Player...", true, false),
             ],
         );
@@ -2515,7 +2524,23 @@ impl App {
             4 => self.toggle_always_on_top(),
             5 => self.open_default_apps_settings(),
             6 => self.toggle_loop_video(),
+            7 => self.toggle_explorer_video_thumbnails(),
             _ => {}
+        }
+    }
+
+    fn toggle_explorer_video_thumbnails(&mut self) {
+        if is_explorer_video_thumbnails_enabled() {
+            unregister_user_video_thumbnails();
+            self.show_toast("Explorer video thumbnails disabled");
+        } else if let Some(dll_path) = find_thumb_provider_dll() {
+            if register_user_video_thumbnails(&dll_path) {
+                self.show_toast("Explorer thumbnails enabled (MOV, MKV, WebM...)");
+            } else {
+                self.show_toast("Failed to register thumbnail provider");
+            }
+        } else {
+            self.show_toast("hitam_thumb.dll not found next to hitam.exe");
         }
     }
 
@@ -4232,6 +4257,14 @@ fn register_user_default_app(exe_path: &Path) -> bool {
         &open_cmd,
     );
 
+    if let Some(dll_path) = find_thumb_provider_dll() {
+        let _ = register_user_video_thumbnails(&dll_path);
+    }
+    notify_shell_assoc_changed();
+    ok
+}
+
+pub fn notify_shell_assoc_changed() {
     unsafe {
         SHChangeNotify(
             SHCNE_ASSOCCHANGED as i32,
@@ -4240,7 +4273,71 @@ fn register_user_default_app(exe_path: &Path) -> bool {
             std::ptr::null(),
         );
     }
+}
+
+fn find_thumb_provider_dll() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let candidate = dir.join("hitam_thumb.dll");
+    if candidate.exists() {
+        return Some(candidate);
+    }
+    None
+}
+
+fn is_explorer_video_thumbnails_enabled() -> bool {
+    let key = format!(r"Software\Classes\.mkv\ShellEx\{}", THUMB_HANDLER_IID);
+    reg_read_sz(HKEY_CURRENT_USER, &key, None)
+        .is_some_and(|v| v.eq_ignore_ascii_case(THUMB_PROVIDER_CLSID))
+}
+
+fn register_user_video_thumbnails(dll_path: &Path) -> bool {
+    let dll_str = dll_path.to_string_lossy();
+    let clsid_key = format!(r"Software\Classes\CLSID\{}", THUMB_PROVIDER_CLSID);
+    let inproc_key = format!(r"{}\InprocServer32", clsid_key);
+
+    // Ensure CLSID is registered for current user if not already registered machine-wide
+    let hklm_clsid = format!(r"SOFTWARE\Classes\CLSID\{}\InprocServer32", THUMB_PROVIDER_CLSID);
+    let machine_matches = reg_read_sz(HKEY_LOCAL_MACHINE, &hklm_clsid, None)
+        .is_some_and(|v| v.eq_ignore_ascii_case(&dll_str));
+    if !machine_matches {
+        let _ = reg_set_sz(
+            HKEY_CURRENT_USER,
+            &clsid_key,
+            None,
+            "Hitam Video Thumbnail Provider",
+        );
+        let _ = reg_set_sz(HKEY_CURRENT_USER, &inproc_key, None, &dll_str);
+        let _ = reg_set_sz(
+            HKEY_CURRENT_USER,
+            &inproc_key,
+            Some("ThreadingModel"),
+            "Both",
+        );
+    }
+
+    let mut ok = true;
+    for ext in VIDEO_THUMB_EXTENSIONS {
+        let key = format!(r"Software\Classes\.{}\ShellEx\{}", ext, THUMB_HANDLER_IID);
+        ok &= reg_set_sz(HKEY_CURRENT_USER, &key, None, THUMB_PROVIDER_CLSID);
+    }
+    notify_shell_assoc_changed();
     ok
+}
+
+fn unregister_user_video_thumbnails() {
+    for ext in VIDEO_THUMB_EXTENSIONS {
+        let key = format!(r"Software\Classes\.{}\ShellEx\{}", ext, THUMB_HANDLER_IID);
+        let key_w = to_wide(&key);
+        unsafe {
+            RegDeleteTreeW(HKEY_CURRENT_USER, key_w.as_ptr());
+        }
+    }
+    let clsid_key = to_wide(&format!(r"Software\Classes\CLSID\{}", THUMB_PROVIDER_CLSID));
+    unsafe {
+        RegDeleteTreeW(HKEY_CURRENT_USER, clsid_key.as_ptr());
+    }
+    notify_shell_assoc_changed();
 }
 
 fn shell_open_uri(hwnd: HWND, uri: &str) -> bool {

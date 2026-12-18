@@ -1,0 +1,26 @@
+[package]
+name = "hitam_thumb"
+version = "0.3.6"
+edition = "2024"
+license = "MIT"
+description = "Windows Explorer IThumbnailProvider shell extension for Hitam powered by libmpv"
+
+[lib]
+name = "hitam_thumb"
+crate-type = ["cdylib"]
+
+[dependencies]
+libloading = "0.9.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

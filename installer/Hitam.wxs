@@ -196,6 +196,69 @@
           KeyPath="yes" />
       </Component>
 
+      <!-- Native Windows Explorer IThumbnailProvider for MOV, MKV, WebM, FLV, AVI, TS, etc. -->
+      <Component Id="ThumbProviderComponent" Guid="E6C2A841-9B15-4D7E-A3F0-1284C9E5B317">
+        <File
+          Id="HitamThumbDllFile"
+          Name="hitam_thumb.dll"
+          Source="$(var.BinDir)\hitam_thumb.dll"
+          KeyPath="yes" />
+
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\CLSID\{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}">
+          <RegistryValue Type="string" Value="Hitam Video Thumbnail Provider" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\CLSID\{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}\InprocServer32">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]hitam_thumb.dll" />
+          <RegistryValue Name="ThreadingModel" Type="string" Value="Both" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved">
+          <RegistryValue Name="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" Type="string" Value="Hitam Video Thumbnail Provider" />
+        </RegistryKey>
+
+        <!-- Machine-wide ShellEx for video formats without a built-in Windows thumbnail handler -->
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.webm\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.flv\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.m2ts\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.mts\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.ogv\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.vob\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.asf\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.rmvb\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.divx\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\.f4v\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+      </Component>
+
+      <!-- Per-user ShellEx overlay for all video extensions (leaves Microsoft HKLM defaults intact on uninstall) -->
+      <Component Id="ThumbUserAssocComponent" Guid="9A3F7D28-4C12-4E8B-85A6-71E20B9C4D53">
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Kibo4aa\Hitam"
+          Name="VideoThumbnailsRegistered"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+        <RegistryKey Root="HKCU" Key="Software\Classes\.mp4\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.mkv\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.mov\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.avi\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.webm\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.flv\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.wmv\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.m4v\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.ts\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.m2ts\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.mts\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.mpg\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.mpeg\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.3gp\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.ogv\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.vob\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.asf\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.rmvb\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.divx\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\.f4v\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"><RegistryValue Type="string" Value="{B7A4E319-5C82-4F6E-9D1A-3E8C72F4B601}" /></RegistryKey>
+      </Component>
+
       <Component Id="DocsComponent" Guid="5F3B8E20-6C47-4A9D-81E4-27B9D3A0F488">
         <File Id="LicenseFile" Name="LICENSE" Source="LICENSE" KeyPath="yes" />
         <File Id="ReadmeFile" Name="README.md" Source="README.md" />
@@ -244,9 +307,22 @@
     <Feature Id="MainFeature" Title="Hitam Video Player" Level="1">
       <ComponentRef Id="HitamExeComponent" />
       <ComponentRef Id="LibMpvDllComponent" />
+      <ComponentRef Id="ThumbProviderComponent" />
+      <ComponentRef Id="ThumbUserAssocComponent" />
       <ComponentRef Id="DocsComponent" />
       <ComponentRef Id="StartMenuShortcutComponent" />
       <ComponentRef Id="DesktopShortcutComponent" />
     </Feature>
+
+    <CustomAction
+      Id="RefreshShellIcons"
+      FileKey="HitamExeFile"
+      ExeCommand="--refresh-shell"
+      Execute="immediate"
+      Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="RefreshShellIcons" After="InstallFinalize">NOT REMOVE="ALL"</Custom>
+    </InstallExecuteSequence>
   </Product>
 </Wix>
